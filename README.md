@@ -16,9 +16,10 @@ The project provides two workflows:
 
 The former Neural Placeholder is preserved as the `raw-inputs` diagnostic capture command. NNE Candy is a style-transfer model,
 not a validated denoising model. These are experimental demonstration methods.
-RayRepair (method 5) and NB Direct (method 6) run the team's neural denoisers
+Direct (method 5), KPN (method 6) and Motion (method 7, the recurrent
+motion-aware model) run the team's three Ray Repair networks
 from [neural-denoiser](https://github.com/The-Ray-Repairers/neural-denoiser);
-see [Neural denoisers](#neural-denoisers-methods-5-and-6).
+see [Neural denoisers](#neural-denoisers-methods-5-6-and-7).
 Hardware ray tracing is required for normal benchmarks. A synthetic noise
 fallback supports pipeline testing without a ray-tracing GPU.
 
@@ -69,9 +70,11 @@ button and returns movement/look input to the viewport. Click that button or ent
 exits the live comparison overlay.
 
 Rendering Comparisons, Active Method, and Flythrough Benchmark share this order:
-**1spp, 512spp, SVGF, DLSS, Ours, KPN/Direct, Open Image Denoise**.
+**1spp, 512spp, SVGF, DLSS, Direct, KPN, Motion, Open Image Denoise**.
 Active Method selects the same full rendering profiles as Rendering Comparisons.
-DLSS uses Lumen + DLSS Ray Reconstruction. Ours uses RayRepair (custom pass 5); KPN/Direct uses NB Direct (custom pass 6).
+DLSS uses Lumen + DLSS Ray Reconstruction. Direct, KPN and Motion are the Ray Repair networks
+(custom passes 5, 6 and 7). Their result folders keep the earlier IDs `Ours`, `KPN_Direct` and
+`Ours_Motion`.
 Availability tooltips identify missing model assets. Single-view references are separate from flythrough GT runs. Each
 saved reference contains `output.png` and `capture.txt` under:
 
@@ -233,8 +236,9 @@ UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScr
 | `512spp` | Undenoised reference; defaults to 512 samples and `512SPP_GT` results. |
 | `SVGF` | 1-sample path tracing with same-frame guide buffers and SVGF filtering. |
 | `DLSS` | Lumen + DLSS Ray Reconstruction; requires supported NVIDIA hardware and DX12. |
-| `Ours` | RayRepair format v1 model from `SL.Denoiser.RayRepair.Model` (method 5). |
-| `KPN/Direct` | NB Direct, the NoiseBase-trained Ray Repair U-Net at `/Game/ML/nb_direct` (method 6). |
+| `Direct` | Ray Repair U-Net with a direct head, `/Game/ML/Direct_<W>x<H>` for the view size (method 5); results in `Ours`. |
+| `KPN` | Ray Repair U-Net with a kernel-prediction head, `/Game/ML/KPN_<W>x<H>` for the view size (method 6); results in `KPN_Direct`. |
+| `Motion` | Recurrent, motion-aware Ray Repair U-Net, `/Game/ML/RayRepair_Motion` (method 7); results in `Ours_Motion`. Warms up 8 frames on the first pose. |
 | `Open Image Denoise` | Engine OIDN spatial denoiser on 1-sample path tracing, using albedo and normal guides. |
 
 Open Image Denoise uses the enabled UE `OpenImageDenoise` plugin (Win64 x64).
@@ -271,7 +275,7 @@ matching GM profile. Completion, cancellation, and startup failure restore the
 previous renderer state and release the guide/view extensions.
 
 Batch capture skips unavailable methods and logs the reason. Display labels are separate from output
-folder IDs, so the slash in KPN/Direct cannot create nested result directories.
+folder IDs, so a display label can change without moving earlier results.
 
 Capture pauses gameplay, evaluates each saved or Sequence camera frame, and holds
 that pose until its screenshot completes. Camera sampling, exposure, and shared
@@ -294,15 +298,16 @@ SL.Flythrough.Render 1spp
 SL.Flythrough.Render 512spp
 SL.Flythrough.Render SVGF
 SL.Flythrough.Render DLSS
-SL.Flythrough.Render Ours
-SL.Flythrough.Render KPN/Direct
+SL.Flythrough.Render Direct
+SL.Flythrough.Render KPN
+SL.Flythrough.Render Motion
 SL.Flythrough.Render OpenImageDenoise
 ```
 
 Run these one at a time. `Open Image Denoise` is also accepted as a display label.
 The GT display label follows `SL.Flythrough.GTSPP`; after overriding it, use the
 label reported by `SL.Flythrough.Methods`. Unknown or unavailable names are
-rejected without capturing another method. Ours and KPN/Direct require their model assets;
+rejected without capturing another method. Direct, KPN and Motion require their model assets;
 Gaussian, bilateral, Neural Placeholder and Candy are not benchmark methods.
 Single-method capture does not score results or exit. Use GM's Compute Metrics
 after capturing a matching GT, or use the batch command below for unattended runs.
@@ -310,7 +315,7 @@ after capturing a matching GT, or use the batch command below for unattended run
 ### Batch capture and resume
 
 `SL.Flythrough.RunAll [quit]` captures GT first (512 SPP by default), then available
-1spp, SVGF, DLSS, Ours, KPN/Direct, and Open Image Denoise runs, computes metrics,
+1spp, SVGF, DLSS, Direct, KPN, Motion and Open Image Denoise runs, computes metrics,
 and logs a `Flythrough result:` line per method. It uses the selected path in the
 current game session. Add `quit` to exit afterward; failure returns a nonzero exit
 code. For a level with a configured Sequence, a standalone example is:
@@ -443,8 +448,10 @@ relevant rendering settings and restores them afterward.
 | `SL.PathTracer.ResetEveryFrame` | `1` | Reset accumulation every frame; `0` permits accumulation. |
 | `SL.PathTracer.TargetSPP` | `1` | Set hardware path-tracing samples or the synthetic fallback's noise scaling. |
 | `SL.NoiseFallback.Scale` | `1.0` | Synthetic noise intensity; `0` disables injected noise. |
-| `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` RayRepair (Ours), `6` NB Direct (KPN/Direct). SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
-| `SL.Denoiser.RayRepair.Model` | `/Game/ML/RayRepair_v1_1920x1080` | NNE model asset for Ours/method 5 (format v1 export from `export_ue.py`); changing it reloads the model. |
+| `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` Direct, `6` KPN, `7` Motion. SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
+| `SL.Denoiser.RayRepair.Model` | `/Game/ML/Direct_{size}` | NNE model asset for Direct/method 5 (format v1 export from `export_ue.py`). `{size}` becomes the view size, so the default runs `Direct_1920x1080` or `Direct_640x360`; changing it reloads the model. |
+| `SL.Denoiser.RayRepairKPN.Model` | `/Game/ML/KPN_{size}` | NNE model asset for KPN/method 6 (format v1 export with `--head kpn`), same `{size}` rule. |
+| `SL.Denoiser.RayRepairMotion.Model` | `/Game/ML/RayRepair_Motion` | NNE model asset for Motion/method 7 (recurrent export from `export_onnx_ue.py`, converted with `Scripts/replace_gridsample_onnx.py`, and fp16 exports also with `Scripts/move_casts_below_slices_onnx.py`); changing it reloads the model and clears its state. |
 | `SL.Denoiser.GaussianBlur.Sigma` | `1.5` | Gaussian standard deviation in pixels; larger values blur more. |
 | `SL.Denoiser.Bilateral.SigmaSpatial` | `2.0` | Bilateral spatial neighborhood scale. |
 | `SL.Denoiser.Bilateral.SigmaColor` | `0.1` | Bilateral color similarity scale; smaller values preserve edges more strongly. |
@@ -455,44 +462,138 @@ images in the 0-255 range. Methods 5 and 6 lock it as well, so pre-exposed HDR i
 stays on one scale between frames. The active custom denoising method is displayed
 in the viewport.
 
-### Neural denoisers (methods 5 and 6)
+### Neural denoisers (methods 5, 6 and 7)
 
-Both run a Ray Repair ONNX model through NNE (`NNERuntimeORTDml`) on the
+All three run a Ray Repair ONNX model through NNE (`NNERuntimeORTDml`) on the
 pre-tonemap linear-HDR scene colour, at full view-rect resolution. The model takes
 `ue_buffers` `[1,10,H,W]` (colour, base colour, normal, depth) and returns
-`denoised_rgb` `[1,3,H,W]`; all normalisation happens inside the graph.
+`denoised_rgb` `[1,3,H,W]`; all normalisation happens inside the graph. Inputs and
+outputs are matched by name. Model assets are loaded on the game thread when their
+method is selected, then handed to the render thread.
+
+The path tracer does not run the base pass, so on path traced frames the G-Buffer
+holds no base colour, normals or velocity (base colour reads 0 everywhere). While
+method 5, 6 or 7 is active, the view extension therefore renders the main view's
+depth and base pass once more each frame. This is the same `SLGuides` custom render
+pass SVGF uses (`FSLGuideCapture` in `Benchmark/SLGuideProbe.cpp`). Base colour
+(channels 3-5), normals (6-8) and object velocity for `motion_px` come from it.
+`SL.Denoiser.RayRepair.Albedo` picks the albedo:
+
+| Value | Base colour channels | Notes |
+| --- | --- | --- |
+| `1` (default) | First-hit base colour, with the shading normal | What neural-denoiser `docs/UE_INTEGRATION.md` specifies. |
+| `0` | First-hit diffuse colour, base colour x (1 - metallic) | NoiseBase's definition of albedo, but metals get 0. On the room scene the model then breaks down on the metal cylinder and sphere. |
+| `2` | The path tracer's denoiser albedo and normal (`FPathTracingResources`) | No extra pass. These guides follow mirror reflections, so a mirror shows the albedo and normals of what it reflects. Needs `r.PathTracing.OutputPostProcessResources 1`, the default. |
+
+Rasterised frames (the software fallback) read the G-Buffer directly. Depth comes
+from scene depth in every case. The on-screen status (`SL.Denoiser.RayRepair.Debug 1`)
+and dumps (`albedo_normal_source` in `meta.json`) name the source that was used.
+
+When the pass cannot run it shows the noisy frame and says why in red on screen.
+The usual reason is a view size that a fixed-size export does not match. PIE in the
+level viewport cannot be resized, so use a New Editor Window or Standalone Game.
+
+Diagnostics:
+
+| Command | What it does |
+| --- | --- |
+| `SL.Denoiser.RayRepair.Debug 1` | Shows `denoised_rgb`, plus a green on-screen line confirming the model ran this frame (frame count, recurrent state). |
+| `SL.Denoiser.RayRepair.Debug 2` | Shows `ue_buffers` channels 0-2, the colour the network receives, through the same postprocess pass. It must look exactly like method 0; if it does not, the problem is in the pre/postprocess passes, not the network. |
+| `SL.Denoiser.RayRepair.Debug 3` / `4` | Shows base colour (channels 3-5) / normals (6-8, `* 0.5 + 0.5`). Base colour should be clean; grain here reaches the network. |
+| `SL.Denoiser.RayRepair.Dump [frames]` | After an optional delay, writes one frame of the active model's tensors to `Saved/RayRepairDump/<method>_<time>/`: `ue_buffers`, `motion_px`, `hidden_in0..4` and `denoised_rgb`, as float32 NCHW `.npy` files (`numpy.load`). Also writes `meta.json` with shapes, per-channel min/max/mean/NaN counts, pre-exposure and exposure settings. Running the same ONNX on these inputs offline must reproduce `denoised_rgb`. |
+| `stat gpu` | `SL Ray Repair (pre + NNE + post)` is the GPU time of the whole pass. |
 
 | Method | Model | Channels 6-9 written by `SLRayRepairPreprocess.usf` |
 | --- | --- | --- |
-| `5` RayRepair | `SL.Denoiser.RayRepair.Model`, a format v1 export (`export_ue.py`, trained with `--data ue`) | World-space normal, z-depth (cm) |
-| `6` NB Direct | `/Game/ML/nb_direct`, neural-denoiser `runs/nb_direct` (direct U-Net trained on NoiseBase) | Camera-basis normal `[n·forward, n·right, n·up]`, camera distance (cm) |
+| `5` Direct | `SL.Denoiser.RayRepair.Model`: `Direct_1920x1080` / `Direct_640x360`, format v1 exports of `runs/ue_ft_direct` (fine-tuned on UE data) | World-space normal, z-depth (cm) |
+| `6` KPN | `SL.Denoiser.RayRepairKPN.Model`: `KPN_1920x1080` / `KPN_640x360`, format v1 exports of `runs/ue_ft_kpn` (kernel-prediction head, fine-tuned on UE data) | World-space normal, z-depth (cm) |
+| `7` Motion | `SL.Denoiser.RayRepairMotion.Model`: `RayRepair_Motion`, the recurrent motion-aware checkpoint exported by `export_onnx_ue.py` | Camera-basis normal `[n·forward, n·right, n·up]`, camera distance (cm) |
 
 Models with symbolic height/width follow the viewport size. Static exports must
-match the view rect exactly (`r.ScreenPercentage 100` and a matching window);
-otherwise the pass logs an error and passes the noisy frame through.
+match the view rect exactly (`r.ScreenPercentage 100` and a matching window), so a
+model path may contain `{size}`: the pass replaces it with the view size and loads,
+for example, `Direct_640x360` in a 640x360 view. With no asset for that size, or a
+static model that does not match, the pass shows the noisy frame and says why on
+screen.
 
-**Setting up a NoiseBase-trained model (nb_direct).** `export_ue.py` wraps every
-checkpoint with the UE format v1 encoding at one fixed resolution, but a NoiseBase
-checkpoint learned NoiseBase's encoding: colour clamped at its per-frame 99.5th
-percentile, camera-basis normals, and `log(1 + 1/distance)` depth min-max
-normalised per frame. `Scripts/rewrap_rayrepair_onnx.py` keeps the trained U-Net,
-replaces the input encoding, and makes H and W dynamic. The percentile is estimated
-on every 4th pixel in x and y. Then `Scripts/import_nb_direct.py` imports the
-result as `/Game/ML/nb_direct` and updates the legacy radio-option metadata.
-The standardized GM UI and benchmark registry expose this model as **KPN/Direct**:
+**Importing the networks.** Import each `.onnx` with `Scripts/import_nne_model.py`;
+its file name becomes the asset name (`Direct_1920x1080`, `Direct_640x360`,
+`KPN_1920x1080`, `KPN_640x360`, `RayRepair_Motion`):
 
 ```bash
-python Scripts/rewrap_rayrepair_onnx.py nb_direct.onnx nb_direct_noisebase.onnx --encoding noisebase
-UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nb_direct.py C:/path/to/nb_direct_noisebase.onnx" -unattended -nosplash
+UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/Direct_1920x1080.onnx" -unattended -nosplash
 ```
 
-Use forward slashes in the `.onnx` path: the commandlet unescapes backslashes.
-The automation test `SL.Denoiser.NBDirectModel` runs the asset on DirectML through
-RDG at three sizes and compares it with `NNERuntimeORTCpu`; it needs a D3D12 RHI
-(for example `-RenderOffscreen -dx12`).
+`SL.Denoiser.DirectKPNModels` (editor context, `-RenderOffscreen -dx12`) runs the Direct
+and KPN assets on DirectML through RDG at their sizes and compares them with `NNERuntimeORTCpu`.
+In-game tensor dumps of both networks at both sizes (`SL.Denoiser.RayRepair.Dump`) match the same ONNX
+files run offline with ONNX Runtime DirectML bit for bit.
 
-NoiseBase scenes differ from UE scenes (metres versus centimetres, renderer, and
-materials), so nb_direct is a transfer experiment rather than a tuned UE denoiser.
+**Recurrent motion-aware model (method 7).** See neural-denoiser
+`docs/UE_INTEGRATION.md` for the tensor contract. Besides `ue_buffers` it takes
+`motion_px` `[1,2,H,W]`, the previous pixel position minus the current one, written by
+`SLRayRepairMotion.usf`. Camera motion uses the pass's own copy of last frame's
+camera, because `View.PrevViewInfo` repeats the current camera while the world is
+paused, as it is during flythrough capture. Pixels where the `SLGuides` base pass
+wrote velocity (moving objects) use that velocity instead. It also takes five
+recurrent tensors `hidden_in0..4`, and returns `hidden_out0..4` next to
+`denoised_rgb`. The pass keeps last frame's `hidden_out` in GPU buffers and binds it
+as this frame's `hidden_in`; it starts from zeros after a camera cut, a skipped
+frame, a different view, a resize or a model reload (about 55 MB of state for the
+1920x1080 export). The export has a fixed size, so the view rect must be exactly
+1920x1080 (`r.ScreenPercentage 100`, for example `r.SetRes 1920x1080w`); otherwise
+the pass logs an error and passes the noisy frame through. Auto-exposure is locked,
+as for methods 4-6.
+
+The exported graph warps its hidden state with ONNX `GridSample`. In UE 5.8
+(ONNX Runtime 1.24.1, DirectML 1.15.4) DirectML's `GridSample` reads past the end of
+its input, which page-faults the GPU (`DXGI_ERROR_DEVICE_HUNG`) on Unreal's
+exact-size buffers. Convert every motion export before importing it;
+`replace_gridsample_onnx.py` swaps each `GridSample` for an equivalent gather-based
+bilinear sampler and, with `--verify`, checks the result against the original on the
+CPU (needs `pip install onnx onnxruntime`):
+
+```bash
+python Scripts/replace_gridsample_onnx.py rayrepair_motion_s3area_et_1920x1080.onnx rayrepair_motion_s3area_et_1920x1080_dmlsafe.onnx --verify
+UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/rayrepair_motion_s3area_et_1920x1080_dmlsafe.onnx" -unattended -nosplash
+```
+
+The default asset, `/Game/ML/RayRepair_Motion`, is the fp16 build of the colour-fixed
+export (`rayrepair_energy=tile`; fp16 network, fp32 inputs and outputs), already
+passed through `replace_gridsample_onnx.py`. DirectML's graph fusion cannot load the
+fp16 export as delivered: session creation fails with
+`DmlGraphFusionHelper.cpp(588) ... 80070057 The parameter is incorrect`, because the
+head convolution is cast back to fp32 before its output is cropped.
+`move_casts_below_slices_onnx.py` crops first and casts after, which computes the same
+thing; convert fp16 exports with it before importing them:
+
+```bash
+python Scripts/move_casts_below_slices_onnx.py motion_fp16_export.onnx RayRepair_Motion.onnx --check-dml
+UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/RayRepair_Motion.onnx" -unattended -nosplash
+```
+
+On DirectML the fp16 model matches the fp32 build of the same checkpoint to 7e-4 (mean
+relative) with the same mean brightness, and matches NNE's CPU runtime to within 1% of
+each output's range. In `SL.Denoiser.RayRepairMotion.InGame` at 1920x1080 on an RTX 3060
+Ti, the mean frame time is 3.9 ms without a denoiser, about 24 ms with the fp16 model and
+about 33 ms with the fp32 build. The first two in-game runs after importing the fp16
+model were far slower (0.4-0.8 s per frame); every run after that was not, which points
+to a one-time warm-up such as the driver caching DirectML's fp16 kernels. In-game tensor
+dumps match the ONNX run offline with ONNX Runtime DirectML bit for bit.
+`SL.Denoiser.RayRepairMotion.Model` (editor context, `-RenderOffscreen -dx12`) checks
+the asset's signature and runs three recurrent frames on DirectML and on the CPU
+runtime, including one frame of far off-screen motion. `SL.Denoiser.RayRepairMotion.InGame`
+(a 1920x1080 game) checks that the live pass runs every frame and carries its state,
+then takes a tensor dump and checks its files. The header of
+`SLRayRepairMotionTests.cpp` has the command line.
+
+Use forward slashes in the `.onnx` path: the commandlet unescapes backslashes.
+
+A standalone game (`-game`) of `LVL_RT_Room` spawns the player at the world origin,
+outside the room, because the level has no PlayerStart; PIE spawns at the editor
+camera instead. For headless dumps, move the player first, for example
+`-ExecCmds="EnableCheats,BugItGo -150 400 300 -5.4 -95 0,SL.Denoiser.Method 5,SL.Denoiser.RayRepair.Dump 240"`
+(the start of the room flythrough).
 
 ### Built-in path-tracer denoiser experiments
 
@@ -550,9 +651,11 @@ is defined in C++; camera paths come from recordings or Level Sequences.
 | `Source/SL_Test/Benchmark/SLComparison*` | Interactive rendering profiles, references, and live comparison. |
 | `Source/SL_Test/Debug/GMTools/` | GM configuration, commands, panel, and comparison widgets. |
 | `Source/SL_Test/SLPathTracerSubsystem.*` | Startup path tracing, sampling controls, and fallback integration. |
-| `Source/SL_Test/SLDenoiser*`, `Shaders/` | Filter implementations and shader passes, including the NNE neural denoisers (methods 4-6). |
-| `Source/SL_Test/SLNBDirectModelTests.cpp` | DirectML-versus-CPU check of `/Game/ML/nb_direct`. |
-| `Scripts/rewrap_rayrepair_onnx.py`, `Scripts/import_nb_direct.py` | Ray Repair ONNX re-encoding and nb_direct import/GM registration. |
+| `Source/SL_Test/SLDenoiser*`, `Shaders/` | Filter implementations and shader passes, including the NNE neural denoisers (methods 4-7). |
+| `Source/SL_Test/SLDirectModelTests.cpp` | DirectML-versus-CPU check of the Direct and KPN networks at both sizes (methods 5 and 6). |
+| `Source/SL_Test/SLRayRepairMotionTests.cpp` | Recurrent model contract, DirectML-versus-CPU frames, and the live in-game check (method 7). |
+| `Scripts/rewrap_rayrepair_onnx.py` | Ray Repair ONNX re-encoding (NoiseBase or format v1 inputs, dynamic size). |
+| `Scripts/replace_gridsample_onnx.py`, `Scripts/move_casts_below_slices_onnx.py`, `Scripts/import_nne_model.py` | DirectML-safe conversion of motion exports (GridSample, fp16 head Cast), and a generic ONNX-to-NNE import. |
 | `Source/SL_Test/SL_Test.Build.cs` | Module dependencies. |
 
 ### Shader development
