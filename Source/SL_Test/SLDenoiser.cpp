@@ -88,11 +88,14 @@ static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
  * denoiser/export_onnx_ue.py (docs/UE_INTEGRATION.md), passed through
  * Scripts/replace_gridsample_onnx.py so DirectML never runs GridSample. It takes ue_buffers in the
  * NoiseBase encoding, motion_px and hidden_in0..4, and returns denoised_rgb and hidden_out0..4.
- * The default is the colour-fixed export (rayrepair_energy=tile, ..._et_1920x1080). The original
+ * The default is the fp16 build of the colour-fixed export (rayrepair_energy=tile,
+ * ..._et_fp16_1920x1080_dmlsafe: fp16 network, fp32 I/O), passed through
+ * Scripts/move_casts_below_slices_onnx.py because DirectML's graph fusion rejects its head Cast.
+ * /Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe is the same model in fp32. The original
  * export (/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe) has the same signature but darkens
  * its output by 20-30%.
  */
-static FString GSLRayRepairMotionModelPath_RenderThread = TEXT("/Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe");
+static FString GSLRayRepairMotionModelPath_RenderThread = TEXT("/Game/ML/rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe");
 static TAutoConsoleVariable<FString> CVarSLRayRepairMotionModel(
 	TEXT("SL.Denoiser.RayRepairMotion.Model"),
 	GSLRayRepairMotionModelPath_RenderThread,

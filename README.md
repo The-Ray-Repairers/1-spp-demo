@@ -448,7 +448,7 @@ relevant rendering settings and restores them afterward.
 | `SL.NoiseFallback.Scale` | `1.0` | Synthetic noise intensity; `0` disables injected noise. |
 | `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` RayRepair (Ours), `6` NB Direct (KPN/Direct), `7` RayRepair Motion (Ours (motion)). SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
 | `SL.Denoiser.RayRepair.Model` | `/Game/ML/RayRepair_v1_1920x1080` | NNE model asset for Ours/method 5 (format v1 export from `export_ue.py`); changing it reloads the model. |
-| `SL.Denoiser.RayRepairMotion.Model` | `/Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe` | NNE model asset for Ours (motion)/method 7 (recurrent export from `export_onnx_ue.py`, converted with `Scripts/replace_gridsample_onnx.py`); changing it reloads the model and clears its state. The default is the colour-fixed export; `/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe` is the original, darker one. |
+| `SL.Denoiser.RayRepairMotion.Model` | `/Game/ML/rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe` | NNE model asset for Ours (motion)/method 7 (recurrent export from `export_onnx_ue.py`, converted with `Scripts/replace_gridsample_onnx.py`, and fp16 exports also with `Scripts/move_casts_below_slices_onnx.py`); changing it reloads the model and clears its state. The default is the fp16 colour-fixed export; `..._et_1920x1080_dmlsafe` is the same model in fp32 and `/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe` the original, darker one. |
 | `SL.Denoiser.GaussianBlur.Sigma` | `1.5` | Gaussian standard deviation in pixels; larger values blur more. |
 | `SL.Denoiser.Bilateral.SigmaSpatial` | `2.0` | Bilateral spatial neighborhood scale. |
 | `SL.Denoiser.Bilateral.SigmaColor` | `0.1` | Bilateral color similarity scale; smaller values preserve edges more strongly. |
@@ -554,8 +554,31 @@ python Scripts/replace_gridsample_onnx.py rayrepair_motion_s3area_et_1920x1080.o
 UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/rayrepair_motion_s3area_et_1920x1080_dmlsafe.onnx" -unattended -nosplash
 ```
 
-The default asset is the colour-fixed export (`rayrepair_energy=tile` in its ONNX
-metadata). The original export, `/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe`,
+The default asset is the fp16 build of the colour-fixed export,
+`/Game/ML/rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe` (`rayrepair_energy=tile`;
+fp16 network, fp32 inputs and outputs; it arrives with `GridSample` already replaced).
+DirectML's graph fusion cannot load it as exported: session creation fails with
+`DmlGraphFusionHelper.cpp(588) ... 80070057 The parameter is incorrect`, because the
+head convolution is cast back to fp32 before its output is cropped.
+`move_casts_below_slices_onnx.py` crops first and casts after, which computes the same
+thing; convert fp16 exports with it before importing them:
+
+```bash
+python Scripts/move_casts_below_slices_onnx.py rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe.onnx rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe_castfix.onnx --check-dml
+UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe_castfix.onnx /Game/ML rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe" -unattended -nosplash
+```
+
+On DirectML the fp16 model matches the fp32 `_et_` model to 7e-4 (mean relative) with
+the same mean brightness, and matches NNE's CPU runtime to within 1% of each output's
+range. In `SL.Denoiser.RayRepairMotion.InGame` at 1920x1080 on an RTX 3060 Ti, the mean
+frame time is 3.9 ms without a denoiser, about 24 ms with the fp16 model and about
+33 ms with the fp32 one. The first two in-game runs after importing the fp16 model
+were far slower (0.4-0.8 s per frame); every run after that was not, which points to a
+one-time warm-up such as the driver caching DirectML's fp16 kernels. The fp32 build
+is still in the project as `/Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe`.
+
+The colour-fixed export carries `rayrepair_energy=tile` in its ONNX
+metadata. The original export, `/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe`,
 has the same inputs and outputs and is still in the project. On the same room
 flythrough frame, the original model's output is 0.71/0.83/0.80 (R/G/B) of its
 input's mean brightness, at every input brightness from x0.25 to x64. That is the
@@ -637,7 +660,7 @@ is defined in C++; camera paths come from recordings or Level Sequences.
 | `Source/SL_Test/SLNBDirectModelTests.cpp` | DirectML-versus-CPU check of `/Game/ML/nb_direct`. |
 | `Source/SL_Test/SLRayRepairMotionTests.cpp` | Recurrent model contract, DirectML-versus-CPU frames, and the live in-game check (method 7). |
 | `Scripts/rewrap_rayrepair_onnx.py`, `Scripts/import_nb_direct.py` | Ray Repair ONNX re-encoding and nb_direct import/GM registration. |
-| `Scripts/replace_gridsample_onnx.py`, `Scripts/import_nne_model.py` | DirectML-safe conversion of motion exports, and a generic ONNX-to-NNE import. |
+| `Scripts/replace_gridsample_onnx.py`, `Scripts/move_casts_below_slices_onnx.py`, `Scripts/import_nne_model.py` | DirectML-safe conversion of motion exports (GridSample, fp16 head Cast), and a generic ONNX-to-NNE import. |
 | `Source/SL_Test/SL_Test.Build.cs` | Module dependencies. |
 
 ### Shader development
