@@ -8,10 +8,12 @@ Run with the editor closed:
 The destination folder defaults to /Game/ML and the asset name to the file name without .onnx.
 Use forward slashes in the .onnx path: the commandlet unescapes backslashes.
 
-Example: the recurrent motion-aware model for SL.Denoiser.Method 7
-  .../import_nne_model.py C:/path/to/rayrepair_motion_s3area_et_1920x1080_dmlsafe.onnx
-creates /Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe, the default of SL.Denoiser.RayRepairMotion.Model
-(convert the export with Scripts/replace_gridsample_onnx.py first).
+Examples: the three Ray Repair networks
+  .../import_nne_model.py C:/path/to/Direct_1920x1080.onnx   -> /Game/ML/Direct_1920x1080 (method 5, also Direct_640x360)
+  .../import_nne_model.py C:/path/to/KPN_1920x1080.onnx      -> /Game/ML/KPN_1920x1080 (method 6)
+  .../import_nne_model.py C:/path/to/RayRepair_Motion.onnx   -> /Game/ML/RayRepair_Motion (method 7)
+Methods 5 and 6 pick the asset matching the view size ({size} in their model setting). Convert motion exports with
+Scripts/replace_gridsample_onnx.py, and fp16 ones with Scripts/move_casts_below_slices_onnx.py, first.
 """
 import os
 import sys

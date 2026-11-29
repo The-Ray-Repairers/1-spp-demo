@@ -44,14 +44,14 @@ enum class ESLDenoiserMethod : int32
 	/** NNE Candy 9 Model — direct C++ inference */
 	NNE = 4,
 
-	/** Ray Repair neural denoiser (format v1 ONNX) via NNERuntimeRDG */
+	/** Direct: Ray Repair U-Net with a direct (RGB) head, format v1 ONNX (SL.Denoiser.RayRepair.Model) */
 	RayRepair = 5,
 
-	/** nb_direct: NoiseBase-trained Ray Repair U-Net (/Game/ML/nb_direct, NoiseBase input encoding) */
-	NBDirect = 6,
+	/** KPN: Ray Repair U-Net with a kernel-prediction head, format v1 ONNX (SL.Denoiser.RayRepairKPN.Model) */
+	KPN = 6,
 
 	/**
-	 * Recurrent, motion-aware Ray Repair U-Net (NoiseBase input encoding, SL.Denoiser.RayRepairMotion.Model).
+	 * Motion: recurrent, motion-aware Ray Repair U-Net (NoiseBase input encoding, SL.Denoiser.RayRepairMotion.Model).
 	 * Keeps hidden state across frames and reads a motion_px input.
 	 */
 	RayRepairMotion = 7,

@@ -6,9 +6,10 @@
 // Console variables
 // -----------------
 //   SL.Denoiser.Method                int  0 = None, 1 = GaussianBlur, 2 = BilateralFilter, 3 = NeuralPlaceholder,
-//                                          4 = NNE Candy, 5 = RayRepair, 6 = NBDirect, 7 = RayRepairMotion
-//   SL.Denoiser.RayRepair.Model       string  NNE model asset for method 5
-//   SL.Denoiser.RayRepairMotion.Model string  NNE model asset for method 7 (recurrent, motion-aware)
+//                                          4 = NNE Candy, 5 = Direct, 6 = KPN, 7 = Motion
+//   SL.Denoiser.RayRepair.Model       string  NNE model asset for method 5 (Direct); {size} becomes the view size
+//   SL.Denoiser.RayRepairKPN.Model    string  NNE model asset for method 6 (KPN); {size} becomes the view size
+//   SL.Denoiser.RayRepairMotion.Model string  NNE model asset for method 7 (Motion: recurrent, motion-aware)
 //   SL.Denoiser.GaussianBlur.Sigma    float  standard deviation in pixels (default 1.5)
 //   SL.Denoiser.Bilateral.SigmaSpatial float  spatial sigma (default 2.0)
 //   SL.Denoiser.Bilateral.SigmaColor  float  color sigma (default 0.1)
@@ -39,7 +40,7 @@
 // Console variables
 // ---------------------------------------------------------------------------
 
-/** Selects the active denoiser.  0 = None, 1 = GaussianBlur, 2 = BilateralFilter, 3 = NeuralPlaceholder, 4 = NNE Candy, 5 = RayRepair, 6 = NBDirect, 7 = RayRepairMotion. */
+/** Selects the active denoiser.  0 = None, 1 = GaussianBlur, 2 = BilateralFilter, 3 = NeuralPlaceholder, 4 = NNE Candy, 5 = Direct, 6 = KPN, 7 = Motion. */
 TAutoConsoleVariable<int32> CVarSLDenoiserMethod(
 	TEXT("SL.Denoiser.Method"),
 	0,
@@ -49,31 +50,27 @@ TAutoConsoleVariable<int32> CVarSLDenoiserMethod(
 	TEXT("  2: BilateralFilter    — edge-preserving blur (see SL.Denoiser.Bilateral.*)\n")
 	TEXT("  3: NeuralPlaceholder  — diagnostic pass reading all G-Buffer inputs (see SL.Denoiser.Neural.DebugMode)\n")
 	TEXT("  4: NNE Candy Model    — direct C++ inference of ONNX model via NNERuntimeRDG\n")
-	TEXT("  5: RayRepair          — Ray Repair format v1 neural denoiser (see SL.Denoiser.RayRepair.Model)\n")
-	TEXT("  6: NBDirect           — NoiseBase-trained Ray Repair U-Net (/Game/ML/nb_direct, NoiseBase input encoding)\n")
-	TEXT("  7: RayRepairMotion    — recurrent, motion-aware Ray Repair U-Net (see SL.Denoiser.RayRepairMotion.Model)\n")
+	TEXT("  5: Direct             — Ray Repair U-Net, direct head, format v1 (see SL.Denoiser.RayRepair.Model)\n")
+	TEXT("  6: KPN                — Ray Repair U-Net, kernel-prediction head, format v1 (see SL.Denoiser.RayRepairKPN.Model)\n")
+	TEXT("  7: Motion             — recurrent, motion-aware Ray Repair U-Net (see SL.Denoiser.RayRepairMotion.Model)\n")
 	TEXT("Changes take effect on the next rendered frame."),
 	ECVF_RenderThreadSafe);
 
 /**
- * NNE model asset for method 6: nb_direct (neural-denoiser runs/nb_direct) rewrapped by
- * Scripts/rewrap_rayrepair_onnx.py --encoding noisebase, so it expects camera-basis normals
- * and camera distance, and accepts any resolution.
- */
-static const TCHAR* GSLNBDirectModelPath = TEXT("/Game/ML/nb_direct.nb_direct");
-
-/**
- * NNE model asset loaded by the Ray Repair denoiser (method 5).
+ * NNE model asset loaded by the Direct denoiser (method 5): a format v1 export from neural-denoiser's
+ * denoiser/export_ue.py (fine-tuned on UE data, runs/ue_ft_direct). Exports have a fixed size, so the path
+ * may contain {size}, which the pass replaces with the view-rect size (e.g. 1920x1080); the default picks
+ * /Game/ML/Direct_1920x1080 or /Game/ML/Direct_640x360.
  * String CVars cannot be ECVF_RenderThreadSafe, so the render thread reads
  * a copy that the change callback forwards via a render command.
  */
-static FString GSLRayRepairModelPath_RenderThread = TEXT("/Game/ML/RayRepair_v1_1920x1080");
+static FString GSLRayRepairModelPath_RenderThread = TEXT("/Game/ML/Direct_{size}");
 static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 	TEXT("SL.Denoiser.RayRepair.Model"),
 	GSLRayRepairModelPath_RenderThread,
-	TEXT("NNE model data asset for SL.Denoiser.Method 5, exported by neural-denoiser's denoiser/export_ue.py.\n")
-	TEXT("The tensor size is read from the model and must equal the view rect (use r.ScreenPercentage 100).\n")
-	TEXT("Changing it reloads the model on the next frame."),
+	TEXT("NNE model data asset for SL.Denoiser.Method 5 (Direct), exported by neural-denoiser's denoiser/export_ue.py.\n")
+	TEXT("{size} in the path becomes the view-rect size, e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080.\n")
+	TEXT("Static exports must equal the view rect (use r.ScreenPercentage 100). Changing it reloads the model on the next frame."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
 	{
 		ENQUEUE_RENDER_COMMAND(SLRayRepairSetModel)([Path = Var->GetString()](FRHICommandListImmediate&)
@@ -84,23 +81,40 @@ static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 	ECVF_Default);
 
 /**
- * NNE model asset for method 7: a recurrent export from neural-denoiser's
- * denoiser/export_onnx_ue.py (docs/UE_INTEGRATION.md), passed through
- * Scripts/replace_gridsample_onnx.py so DirectML never runs GridSample. It takes ue_buffers in the
- * NoiseBase encoding, motion_px and hidden_in0..4, and returns denoised_rgb and hidden_out0..4.
- * The default is the fp16 build of the colour-fixed export (rayrepair_energy=tile,
- * ..._et_fp16_1920x1080_dmlsafe: fp16 network, fp32 I/O), passed through
- * Scripts/move_casts_below_slices_onnx.py because DirectML's graph fusion rejects its head Cast.
- * /Game/ML/rayrepair_motion_s3area_et_1920x1080_dmlsafe is the same model in fp32. The original
- * export (/Game/ML/rayrepair_motion_s3area_1920x1080_dmlsafe) has the same signature but darkens
- * its output by 20-30%.
+ * NNE model asset for the KPN denoiser (method 6): a format v1 export with the kernel-prediction head
+ * (neural-denoiser --head kpn, fine-tuned on UE data, runs/ue_ft_kpn). Same {size} rule as
+ * SL.Denoiser.RayRepair.Model: the default picks /Game/ML/KPN_1920x1080 or /Game/ML/KPN_640x360.
  */
-static FString GSLRayRepairMotionModelPath_RenderThread = TEXT("/Game/ML/rayrepair_motion_s3area_et_fp16_1920x1080_dmlsafe");
+static FString GSLRayRepairKPNModelPath_RenderThread = TEXT("/Game/ML/KPN_{size}");
+static TAutoConsoleVariable<FString> CVarSLRayRepairKPNModel(
+	TEXT("SL.Denoiser.RayRepairKPN.Model"),
+	GSLRayRepairKPNModelPath_RenderThread,
+	TEXT("NNE model data asset for SL.Denoiser.Method 6 (KPN), a format v1 export with the kernel-prediction head.\n")
+	TEXT("{size} in the path becomes the view-rect size. Changing it reloads the model on the next frame."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
+	{
+		ENQUEUE_RENDER_COMMAND(SLRayRepairKPNSetModel)([Path = Var->GetString()](FRHICommandListImmediate&)
+		{
+			GSLRayRepairKPNModelPath_RenderThread = Path;
+		});
+	}),
+	ECVF_Default);
+
+/**
+ * NNE model asset for method 7 (Motion): a recurrent export from neural-denoiser's
+ * denoiser/export_onnx_ue.py (docs/UE_INTEGRATION.md). It takes ue_buffers in the NoiseBase encoding,
+ * motion_px and hidden_in0..4, and returns denoised_rgb and hidden_out0..4. The default,
+ * /Game/ML/RayRepair_Motion, is the fp16 colour-fixed export (rayrepair_energy=tile; fp16 network, fp32 I/O)
+ * after Scripts/replace_gridsample_onnx.py (DirectML's GridSample reads out of bounds) and
+ * Scripts/move_casts_below_slices_onnx.py (DirectML's graph fusion rejects its head Cast).
+ */
+static FString GSLRayRepairMotionModelPath_RenderThread = TEXT("/Game/ML/RayRepair_Motion");
 static TAutoConsoleVariable<FString> CVarSLRayRepairMotionModel(
 	TEXT("SL.Denoiser.RayRepairMotion.Model"),
 	GSLRayRepairMotionModelPath_RenderThread,
-	TEXT("NNE model data asset for SL.Denoiser.Method 7, a recurrent motion-aware export from neural-denoiser's\n")
-	TEXT("denoiser/export_onnx_ue.py, converted with Scripts/replace_gridsample_onnx.py.\n")
+	TEXT("NNE model data asset for SL.Denoiser.Method 7 (Motion), a recurrent motion-aware export from neural-denoiser's\n")
+	TEXT("denoiser/export_onnx_ue.py, converted with Scripts/replace_gridsample_onnx.py (and, for fp16 exports,\n")
+	TEXT("Scripts/move_casts_below_slices_onnx.py).\n")
 	TEXT("Its size is fixed at export and must equal the view rect (use r.ScreenPercentage 100).\n")
 	TEXT("Changing it reloads the model and clears the recurrent state on the next frame."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
@@ -552,6 +566,11 @@ namespace SLRayRepairModels
 	TMap<FString, TStrongObjectPtr<UNNEModelData>> Loaded;   // game thread; keeps loaded assets alive
 	TSet<FString> Failed;                                    // game thread; each failure is logged once
 	TMap<FString, UNNEModelData*> ForRenderThread;           // render thread
+	TSet<FString> FailedForRenderThread;                     // render thread; assets the game thread could not load
+
+	// Last view-rect size a neural pass ran at (written on the render thread), for {size} in model paths.
+	std::atomic<int32> ViewWidth{0};
+	std::atomic<int32> ViewHeight{0};
 
 	FString ObjectPath(const FString& Path)
 	{
@@ -559,16 +578,27 @@ namespace SLRayRepairModels
 		return Path.Contains(TEXT(".")) ? Path : Path + TEXT(".") + FPaths::GetBaseFilename(Path);
 	}
 
+	/** "{size}" in a model path becomes WxH (fixed-size exports, one asset per resolution). Empty if Size is unknown. */
+	FString Resolve(const FString& Path, FIntPoint Size)
+	{
+		if (!Path.Contains(TEXT("{size}"))) return Path;
+		if (Size.X <= 0 || Size.Y <= 0) return FString();
+		return Path.Replace(TEXT("{size}"), *FString::Printf(TEXT("%dx%d"), Size.X, Size.Y));
+	}
+
 	/** Game thread: the model asset SL.Denoiser.Method needs, or an empty string. */
 	FString PathForMethod(int32 Method)
 	{
+		FString Path;
 		switch (static_cast<ESLDenoiserMethod>(Method))
 		{
-		case ESLDenoiserMethod::RayRepair:       return CVarSLRayRepairModel.GetValueOnGameThread();
-		case ESLDenoiserMethod::NBDirect:        return GSLNBDirectModelPath;
-		case ESLDenoiserMethod::RayRepairMotion: return CVarSLRayRepairMotionModel.GetValueOnGameThread();
+		case ESLDenoiserMethod::RayRepair:       Path = CVarSLRayRepairModel.GetValueOnGameThread(); break;
+		case ESLDenoiserMethod::KPN:             Path = CVarSLRayRepairKPNModel.GetValueOnGameThread(); break;
+		case ESLDenoiserMethod::RayRepairMotion: Path = CVarSLRayRepairMotionModel.GetValueOnGameThread(); break;
 		default:                                 return FString();
 		}
+		// The pass reports its view size on the frame it first runs, so a {size} model loads one frame later.
+		return Resolve(Path, FIntPoint(ViewWidth.load(), ViewHeight.load()));
 	}
 
 	/** Game thread: load Path once and hand it to the render thread. */
@@ -580,6 +610,10 @@ namespace SLRayRepairModels
 		{
 			UE_LOG(LogTemp, Error, TEXT("SLDenoiser: Failed to load NNE model asset %s"), *Path);
 			Failed.Add(Path);
+			ENQUEUE_RENDER_COMMAND(SLDenoiserModelMissing)([Path](FRHICommandListImmediate&)
+			{
+				FailedForRenderThread.Add(Path);
+			});
 			return;
 		}
 		Loaded.Add(Path, TStrongObjectPtr<UNNEModelData>(Data));
@@ -958,10 +992,24 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 	if (!Input.IsValid()) return Input;
 	PollDump();
 
-	// 0. Load the model and create the instance once (again if the asset path changes)
-	const FString ModelPath = GetModelPath();
+	// 0. Load the model and create the instance once (again if the asset path changes).
+	// Fixed-size exports are one asset per resolution: {size} in the path picks the one for this view.
+	SLRayRepairModels::ViewWidth.store(Input.ViewRect.Width());
+	SLRayRepairModels::ViewHeight.store(Input.ViewRect.Height());
+	const FString ModelTemplate = GetModelPath();
+	const FString ModelPath = SLRayRepairModels::Resolve(ModelTemplate, Input.ViewRect.Size());
 	if (ModelPath != LoadedPath)
 	{
+		if (SLRayRepairModels::FailedForRenderThread.Contains(ModelPath))
+		{
+			SetStatus(ModelTemplate.Contains(TEXT("{size}"))
+				? FString::Printf(TEXT("%s is NOT running: there is no model for a %dx%d view (%s). This is the noisy frame.\n")
+					TEXT("Import one for this size, or play at a size that has one (r.SetRes <W>x<H>w)."),
+					*Name, Input.ViewRect.Width(), Input.ViewRect.Height(), *ModelPath)
+				: FString::Printf(TEXT("%s is NOT running: model asset %s is missing. This is the noisy frame."), *Name, *ModelPath),
+				true);
+			return Input;
+		}
 		// The game thread loads the asset (SLRayRepairModels::Prepare); wait for it.
 		UNNEModelData** ModelData = SLRayRepairModels::ForRenderThread.Find(ModelPath);
 		if (!ModelData)
@@ -1251,13 +1299,13 @@ ISLDenoiserPass* GetDenoiserForMethod(ESLDenoiserMethod Method)
 	static FSLDenoiserBilateralFilter    s_BilateralFilter;
 	static FSLDenoiserNeuralPlaceholder  s_NeuralPlaceholder;
 	static FSLDenoiserNNE                s_NNE;
-	// Methods 5 and 6 share one pass type; each instance keeps its own model and tensor size.
-	static FSLDenoiserRayRepair          s_RayRepair(TEXT("RayRepair"),
+	// Methods 5 (Direct) and 6 (KPN) share one pass type; each instance keeps its own model and tensor size.
+	static FSLDenoiserRayRepair          s_RayRepair(TEXT("Direct"),
 		[] { return GSLRayRepairModelPath_RenderThread; }, ESLRayRepairInputEncoding::FormatV1);
-	static FSLDenoiserRayRepair          s_NBDirect(TEXT("NBDirect"),
-		[] { return FString(GSLNBDirectModelPath); }, ESLRayRepairInputEncoding::NoiseBase);
-	// Method 7 is the same pass with a recurrent model; the instance keeps that model's hidden state.
-	static FSLDenoiserRayRepair          s_RayRepairMotion(TEXT("RayRepairMotion"),
+	static FSLDenoiserRayRepair          s_KPN(TEXT("KPN"),
+		[] { return GSLRayRepairKPNModelPath_RenderThread; }, ESLRayRepairInputEncoding::FormatV1);
+	// Method 7 (Motion) is the same pass with a recurrent model; the instance keeps that model's hidden state.
+	static FSLDenoiserRayRepair          s_RayRepairMotion(TEXT("Motion"),
 		[] { return GSLRayRepairMotionModelPath_RenderThread; }, ESLRayRepairInputEncoding::NoiseBase);
 
 	switch (Method)
@@ -1277,8 +1325,8 @@ ISLDenoiserPass* GetDenoiserForMethod(ESLDenoiserMethod Method)
 	case ESLDenoiserMethod::RayRepair:
 		return &s_RayRepair;
 
-	case ESLDenoiserMethod::NBDirect:
-		return &s_NBDirect;
+	case ESLDenoiserMethod::KPN:
+		return &s_KPN;
 
 	case ESLDenoiserMethod::RayRepairMotion:
 		return &s_RayRepairMotion;

@@ -185,13 +185,13 @@ void USLPathTracerSubsystem::Tick(float DeltaTime)
 			MethodName = TEXT("NNE Candy Model");
 			break;
 		case 5:
-			MethodName = TEXT("RayRepair Neural Denoiser");
+			MethodName = TEXT("Direct (Ray Repair U-Net)");
 			break;
 		case 6:
-			MethodName = TEXT("NB Direct (NoiseBase U-Net)");
+			MethodName = TEXT("KPN (Ray Repair U-Net, kernel prediction)");
 			break;
 		case 7:
-			MethodName = TEXT("RayRepair Motion (recurrent U-Net)");
+			MethodName = TEXT("Motion (recurrent Ray Repair U-Net)");
 			break;
 		default:
 			MethodName = FString::Printf(TEXT("Unknown (%d)"), MethodInt);

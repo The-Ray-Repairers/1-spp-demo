@@ -117,7 +117,7 @@ static TAutoConsoleVariable<int32> CVarSLFlythroughGTSPP(
 
 static FAutoConsoleCommandWithWorldAndArgs CmdSLFlythroughRunAll(
 	TEXT("SL.Flythrough.RunAll"),
-	TEXT("Capture GT (default 512 SPP), then available 1spp, SVGF, DLSS, Ours, KPN/Direct and Open Image Denoise methods for the selected path, then compute metrics.\n")
+	TEXT("Capture GT (default 512 SPP), then available 1spp, SVGF, DLSS, Direct, KPN, Motion and Open Image Denoise methods for the selected path, then compute metrics.\n")
 	TEXT("Pass 'quit' to exit when finished, e.g. -ExecCmds=\"SL.Flythrough.RunAll quit\"."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
