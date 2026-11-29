@@ -49,6 +49,23 @@ TAutoConsoleVariable<int32> CVarSLPathTracerTargetSPP(
 
 extern TAutoConsoleVariable<int32> CVarSLDenoiserMethod;
 
+// Exposure lock for the neural methods (4-7). Auto exposure off keeps the final exposure fixed; the pre-exposure
+// override keeps the scale of pre-exposed SceneColor fixed at 1, so the network sees radiance on the same scale on
+// every frame (without it, eye adaptation still moves View.PreExposure, e.g. 2.4 <-> 6.14 in the first frames of a
+// play session). Pre-exposure is undone by the tonemapper, so the displayed image does not change.
+// Unlocking restores the engine defaults (auto exposure 1, no pre-exposure override).
+static void SetNeuralExposureLock(bool bLock)
+{
+	if (IConsoleVariable* AutoExposureCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure")))
+	{
+		AutoExposureCVar->Set(bLock ? 0 : 1, ECVF_SetByConsole);
+	}
+	if (IConsoleVariable* PreExposureCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.PreExposureOverride")))
+	{
+		PreExposureCVar->Set(bLock ? 1.f : 0.f, ECVF_SetByConsole);
+	}
+}
+
 FSLPathTracerResetViewExtension::FSLPathTracerResetViewExtension(const FAutoRegister& AutoRegister, UWorld* InWorld)
 	: FWorldSceneViewExtension(AutoRegister, InWorld)
 {
@@ -75,10 +92,7 @@ void USLPathTracerSubsystem::Deinitialize()
 	// Do not leave the editor viewport (or the next play session) with exposure locked by this world.
 	if (bLockedExposure)
 	{
-		if (IConsoleVariable* AutoExposureCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure")))
-		{
-			AutoExposureCVar->Set(1, ECVF_SetByConsole);
-		}
+		SetNeuralExposureLock(false);
 		bLockedExposure = false;
 	}
 	if (NoiseFallbackViewExtension) FlushRenderingCommands();
@@ -156,12 +170,9 @@ void USLPathTracerSubsystem::Tick(float DeltaTime)
 		{
 			// NNE Candy Model requires fixed exposure since it's trained on display-referred sRGB.
 			// RayRepair, NBDirect and RayRepairMotion take HDR, but their training data had no eye adaptation, so
-			// pre-exposed SceneColor only stays on one scale frame to frame when exposure is locked too.
-			if (IConsoleVariable* AutoExposureCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DefaultFeature.AutoExposure")))
-			{
-				bLockedExposure = MethodInt >= 4 && MethodInt <= 7;
-				AutoExposureCVar->Set(bLockedExposure ? 0 : 1, ECVF_SetByConsole);
-			}
+			// pre-exposed SceneColor only stays on one scale frame to frame when exposure and pre-exposure are locked too.
+			bLockedExposure = MethodInt >= 4 && MethodInt <= 7;
+			SetNeuralExposureLock(bLockedExposure);
 			LastMethodInt = MethodInt;
 		}
 
