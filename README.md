@@ -458,9 +458,13 @@ relevant rendering settings and restores them afterward.
 | `SL.Denoiser.Neural.DebugMode` | `0` | Placeholder visualization: `0` composite, `1` noisy color, `2` albedo, `3` normals, `4` depth, `5` motion vectors. |
 
 Selecting NNE Candy locks auto-exposure because its model expects display-referred
-images in the 0-255 range. Methods 5 and 6 lock it as well, so pre-exposed HDR input
-stays on one scale between frames. The active custom denoising method is displayed
-in the viewport.
+images in the 0-255 range. Methods 5, 6 and 7 lock it as well. Methods 4-7 also set
+`r.EyeAdaptation.PreExposureOverride 1`, so pre-exposed HDR input stays on one scale
+between frames; without it, eye adaptation still moves the pre-exposure (2.4 to 6.1
+in the first frames of a play session). The tonemapper undoes the pre-exposure, so
+the displayed image does not depend on it. Switching to another method, or ending
+the play session, restores both CVars to their engine defaults. The active custom
+denoising method is displayed in the viewport.
 
 ### Neural denoisers (methods 5, 6 and 7)
 
@@ -542,8 +546,9 @@ as this frame's `hidden_in`; it starts from zeros after a camera cut, a skipped
 frame, a different view, a resize or a model reload (about 55 MB of state for the
 1920x1080 export). The export has a fixed size, so the view rect must be exactly
 1920x1080 (`r.ScreenPercentage 100`, for example `r.SetRes 1920x1080w`); otherwise
-the pass logs an error and passes the noisy frame through. Auto-exposure is locked,
-as for methods 4-6.
+the pass logs an error and passes the noisy frame through. Auto-exposure and
+pre-exposure are locked as for methods 4-6, so `ue_buffers` channels 0-2 hold
+radiance × 1.
 
 The exported graph warps its hidden state with ONNX `GridSample`. In UE 5.8
 (ONNX Runtime 1.24.1, DirectML 1.15.4) DirectML's `GridSample` reads past the end of
