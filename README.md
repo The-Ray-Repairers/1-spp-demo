@@ -236,8 +236,8 @@ UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScr
 | `512spp` | Undenoised reference; defaults to 512 samples and `512SPP_GT` results. |
 | `SVGF` | 1-sample path tracing with same-frame guide buffers and SVGF filtering. |
 | `DLSS` | Lumen + DLSS Ray Reconstruction; requires supported NVIDIA hardware and DX12. |
-| `Direct` | Ray Repair U-Net with a direct head, `/Game/ML/Direct_<W>x<H>` for the view size (method 5); results in `Ours`. |
-| `KPN` | Ray Repair U-Net with a kernel-prediction head, `/Game/ML/KPN_<W>x<H>` for the view size (method 6); results in `KPN_Direct`. |
+| `Direct` | Ray Repair U-Net with a direct head, `/Game/ML/Direct`, any view size (method 5); results in `Ours`. |
+| `KPN` | Ray Repair U-Net with a kernel-prediction head, `/Game/ML/KPN`, any view size (method 6); results in `KPN_Direct`. |
 | `Motion` | Recurrent, motion-aware Ray Repair U-Net, `/Game/ML/RayRepair_Motion` (method 7); results in `Ours_Motion`. Warms up 8 frames on the first pose. |
 | `Open Image Denoise` | Engine OIDN spatial denoiser on 1-sample path tracing, using albedo and normal guides. |
 
@@ -449,8 +449,8 @@ relevant rendering settings and restores them afterward.
 | `SL.PathTracer.TargetSPP` | `1` | Set hardware path-tracing samples or the synthetic fallback's noise scaling. |
 | `SL.NoiseFallback.Scale` | `1.0` | Synthetic noise intensity; `0` disables injected noise. |
 | `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` Direct, `6` KPN, `7` Motion. SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
-| `SL.Denoiser.RayRepair.Model` | `/Game/ML/Direct_{size}` | NNE model asset for Direct/method 5 (format v1 export from `export_ue.py`). `{size}` becomes the view size, so the default runs `Direct_1920x1080` or `Direct_640x360`; changing it reloads the model. |
-| `SL.Denoiser.RayRepairKPN.Model` | `/Game/ML/KPN_{size}` | NNE model asset for KPN/method 6 (format v1 export with `--head kpn`), same `{size}` rule. |
+| `SL.Denoiser.RayRepair.Model` | `/Game/ML/Direct` | NNE model asset for Direct/method 5 (format v1 export from `export_ue.py`, made size-independent with `Scripts/make_dynamic_size_onnx.py`). For fixed-size exports, `{size}` in the path becomes the view size, e.g. `/Game/ML/Direct_{size}`. Changing it reloads the model. |
+| `SL.Denoiser.RayRepairKPN.Model` | `/Game/ML/KPN` | NNE model asset for KPN/method 6 (format v1 export with `--head kpn`, size-independent), same `{size}` rule. |
 | `SL.Denoiser.RayRepairMotion.Model` | `/Game/ML/RayRepair_Motion` | NNE model asset for Motion/method 7 (recurrent export from `export_onnx_ue.py`, converted with `Scripts/replace_gridsample_onnx.py`, and fp16 exports also with `Scripts/move_casts_below_slices_onnx.py`); changing it reloads the model and clears its state. |
 | `SL.Denoiser.GaussianBlur.Sigma` | `1.5` | Gaussian standard deviation in pixels; larger values blur more. |
 | `SL.Denoiser.Bilateral.SigmaSpatial` | `2.0` | Bilateral spatial neighborhood scale. |
@@ -509,29 +509,36 @@ Diagnostics:
 
 | Method | Model | Channels 6-9 written by `SLRayRepairPreprocess.usf` |
 | --- | --- | --- |
-| `5` Direct | `SL.Denoiser.RayRepair.Model`: `Direct_1920x1080` / `Direct_640x360`, format v1 exports of `runs/ue_ft_direct` (fine-tuned on UE data) | World-space normal, z-depth (cm) |
-| `6` KPN | `SL.Denoiser.RayRepairKPN.Model`: `KPN_1920x1080` / `KPN_640x360`, format v1 exports of `runs/ue_ft_kpn` (kernel-prediction head, fine-tuned on UE data) | World-space normal, z-depth (cm) |
+| `5` Direct | `SL.Denoiser.RayRepair.Model`: `Direct`, the format v1 export of `runs/ue_ft_direct` (fine-tuned on UE data), any size | World-space normal, z-depth (cm) |
+| `6` KPN | `SL.Denoiser.RayRepairKPN.Model`: `KPN`, the format v1 export of `runs/ue_ft_kpn` (kernel-prediction head, fine-tuned on UE data), any size | World-space normal, z-depth (cm) |
 | `7` Motion | `SL.Denoiser.RayRepairMotion.Model`: `RayRepair_Motion`, the recurrent motion-aware checkpoint exported by `export_onnx_ue.py` | Camera-basis normal `[n·forward, n·right, n·up]`, camera distance (cm) |
 
-Models with symbolic height/width follow the viewport size. Static exports must
-match the view rect exactly (`r.ScreenPercentage 100` and a matching window), so a
-model path may contain `{size}`: the pass replaces it with the view size and loads,
-for example, `Direct_640x360` in a 640x360 view. With no asset for that size, or a
-static model that does not match, the pass shows the noisy frame and says why on
-screen.
+**View size.** Models with symbolic height/width follow the view rect, so Direct and
+KPN run in any viewport, including a play-in-editor viewport (e.g. 1580x710) or a PIE
+window whose border makes it 1920x1082. A fixed-size export runs on the centred
+region of a view at least that large and leaves the border noisy (the on-screen
+status says so); a smaller view cannot run it and shows the noisy frame. A model path
+may also contain `{size}`, which the pass replaces with the view size, for one
+fixed-size asset per resolution.
 
-**Importing the networks.** Import each `.onnx` with `Scripts/import_nne_model.py`;
-its file name becomes the asset name (`Direct_1920x1080`, `Direct_640x360`,
-`KPN_1920x1080`, `KPN_640x360`, `RayRepair_Motion`):
+**Importing the networks.** `export_ue.py` writes one fixed-size file per resolution,
+but its Direct and KPN graphs only use the export size for the pad-to-16 and the final
+crop. `Scripts/make_dynamic_size_onnx.py` replaces those with the input's shape; with
+`--check --reference` it verifies the result is identical to the original at its size
+and to the export at the other size. Then import with `Scripts/import_nne_model.py`
+(the file name becomes the asset name):
 
 ```bash
-UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/Direct_1920x1080.onnx" -unattended -nosplash
+python Scripts/make_dynamic_size_onnx.py Direct_1920x1080.onnx Direct.onnx --check --reference Direct_640x360.onnx
+python Scripts/make_dynamic_size_onnx.py nb_kpn_ue_ft_v1_1920x1080.onnx KPN.onnx --check --reference nb_kpn_ue_ft_v1_640x360.onnx
+UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScriptPlugin -script="<project>/Scripts/import_nne_model.py C:/path/to/Direct.onnx" -unattended -nosplash
 ```
 
-`SL.Denoiser.DirectKPNModels` (editor context, `-RenderOffscreen -dx12`) runs the Direct
-and KPN assets on DirectML through RDG at their sizes and compares them with `NNERuntimeORTCpu`.
-In-game tensor dumps of both networks at both sizes (`SL.Denoiser.RayRepair.Dump`) match the same ONNX
-files run offline with ONNX Runtime DirectML bit for bit.
+`SL.Denoiser.DirectKPNModels` (editor context, `-RenderOffscreen -dx12`) runs `/Game/ML/Direct`
+and `/Game/ML/KPN` on DirectML through RDG at 1920x1080, 640x360, 1580x710 and 1920x1082 and
+compares them with `NNERuntimeORTCpu`. In-game tensor dumps of all three networks
+(`SL.Denoiser.RayRepair.Dump`) match the same ONNX files run offline with ONNX Runtime
+DirectML.
 
 **Recurrent motion-aware model (method 7).** See neural-denoiser
 `docs/UE_INTEGRATION.md` for the tensor contract. Besides `ue_buffers` it takes
@@ -544,11 +551,11 @@ recurrent tensors `hidden_in0..4`, and returns `hidden_out0..4` next to
 `denoised_rgb`. The pass keeps last frame's `hidden_out` in GPU buffers and binds it
 as this frame's `hidden_in`; it starts from zeros after a camera cut, a skipped
 frame, a different view, a resize or a model reload (about 55 MB of state for the
-1920x1080 export). The export has a fixed size, so the view rect must be exactly
-1920x1080 (`r.ScreenPercentage 100`, for example `r.SetRes 1920x1080w`); otherwise
-the pass logs an error and passes the noisy frame through. Auto-exposure and
-pre-exposure are locked as for methods 4-6, so `ue_buffers` channels 0-2 hold
-radiance × 1.
+1920x1080 export). The export has a fixed size: in a larger view (a PIE window is
+often 1920x1082) it runs on the centred 1920x1080 region, and a smaller view shows the
+noisy frame, so play at 1920x1080 or a little larger (`r.ScreenPercentage 100`).
+Auto-exposure and pre-exposure are locked as for methods 4-6, so `ue_buffers`
+channels 0-2 hold radiance × 1.
 
 The exported graph warps its hidden state with ONNX `GridSample`. In UE 5.8
 (ONNX Runtime 1.24.1, DirectML 1.15.4) DirectML's `GridSample` reads past the end of
@@ -657,7 +664,8 @@ is defined in C++; camera paths come from recordings or Level Sequences.
 | `Source/SL_Test/Debug/GMTools/` | GM configuration, commands, panel, and comparison widgets. |
 | `Source/SL_Test/SLPathTracerSubsystem.*` | Startup path tracing, sampling controls, and fallback integration. |
 | `Source/SL_Test/SLDenoiser*`, `Shaders/` | Filter implementations and shader passes, including the NNE neural denoisers (methods 4-7). |
-| `Source/SL_Test/SLDirectModelTests.cpp` | DirectML-versus-CPU check of the Direct and KPN networks at both sizes (methods 5 and 6). |
+| `Source/SL_Test/SLDirectModelTests.cpp` | DirectML-versus-CPU check of the Direct and KPN networks at several view sizes (methods 5 and 6). |
+| `Scripts/make_dynamic_size_onnx.py` | Makes a fixed-size Direct/KPN export run at any view size. |
 | `Source/SL_Test/SLRayRepairMotionTests.cpp` | Recurrent model contract, DirectML-versus-CPU frames, and the live in-game check (method 7). |
 | `Scripts/rewrap_rayrepair_onnx.py` | Ray Repair ONNX re-encoding (NoiseBase or format v1 inputs, dynamic size). |
 | `Scripts/replace_gridsample_onnx.py`, `Scripts/move_casts_below_slices_onnx.py`, `Scripts/import_nne_model.py` | DirectML-safe conversion of motion exports (GridSample, fp16 head Cast), and a generic ONNX-to-NNE import. |
