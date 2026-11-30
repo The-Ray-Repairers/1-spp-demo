@@ -1,8 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 //
-// Checks the format v1 networks, Direct (SL.Denoiser.Method 5, /Game/ML/Direct_<size>) and KPN (method 6,
-// /Game/ML/KPN_<size>), at 1920x1080 and 640x360, the way the pass runs them: on NNERuntimeORTDml through RDG at the export's fixed size, against NNERuntimeORTCpu on
-// the same format v1 input. Needs a D3D12 RHI (for example -RenderOffscreen -dx12); under -nullrhi the DirectML
+// Checks the format v1 networks, Direct (SL.Denoiser.Method 5, /Game/ML/Direct) and KPN (method 6, /Game/ML/KPN),
+// which run at any view size, at their export sizes and at editor viewport sizes, the way the pass runs them:
+// on NNERuntimeORTDml through RDG, against NNERuntimeORTCpu on the same format v1 input. Needs a D3D12 RHI (for example -RenderOffscreen -dx12); under -nullrhi the DirectML
 // half is skipped with a warning.
 
 #include "CoreMinimal.h"
@@ -73,45 +73,54 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 	}
 
 	for (const TCHAR* Network : { TEXT("Direct"), TEXT("KPN") })
-	for (const FIntPoint Size : { FIntPoint(1920, 1080), FIntPoint(640, 360) })
+	{
+	const FString Asset = FString::Printf(TEXT("/Game/ML/%s"), Network);
+	UNNEModelData* ModelData = LoadObject<UNNEModelData>(nullptr, *(Asset + TEXT(".") + FPaths::GetBaseFilename(Asset)));
+	if (!TestNotNull(Asset + TEXT(" loads"), ModelData)) continue;
+
+	// ---- Signature: one ue_buffers [1, 10, H, W] input with dynamic H, W, one denoised_rgb output ----
+	TSharedPtr<UE::NNE::IModelCPU> CpuModel = CpuRuntime->CreateModelCPU(ModelData);
+	TSharedPtr<UE::NNE::IModelInstanceCPU> Cpu = CpuModel.IsValid() ? CpuModel->CreateModelInstanceCPU() : nullptr;
+	if (!TestTrue(Asset + TEXT(" CPU model instance"), Cpu.IsValid())) continue;
+	const TConstArrayView<UE::NNE::FTensorDesc> InDescs = Cpu->GetInputTensorDescs();
+	const TConstArrayView<UE::NNE::FTensorDesc> OutDescs = Cpu->GetOutputTensorDescs();
+	if (!TestTrue(Asset + TEXT(" has one input and one output"), InDescs.Num() == 1 && OutDescs.Num() == 1)) continue;
+	const TConstArrayView<int32> Dims = InDescs[0].GetShape().GetData();
+	TestTrue(Asset + TEXT(" input is ue_buffers [1, 10, H, W] with dynamic H, W"),
+		InDescs[0].GetName() == TEXT("ue_buffers") && Dims.Num() == 4 && Dims[1] == RawChannels && Dims[2] < 0 && Dims[3] < 0);
+	TestEqual(Asset + TEXT(" output is denoised_rgb"), OutDescs[0].GetName(), FString(TEXT("denoised_rgb")));
+
+	TSharedPtr<UE::NNE::IModelInstanceRDG> Dml;
+	if (DmlRuntime.IsValid())
+	{
+		TSharedPtr<UE::NNE::IModelRDG> DmlModel = DmlRuntime->CreateModelRDG(ModelData);
+		Dml = DmlModel.IsValid() ? DmlModel->CreateModelInstanceRDG() : nullptr;
+		TestTrue(Asset + TEXT(" DirectML model instance"), Dml.IsValid());
+	}
+
+	// The export sizes, a play-in-editor viewport, and a PIE window with a 2-pixel border.
+	for (const FIntPoint Size : { FIntPoint(1920, 1080), FIntPoint(640, 360), FIntPoint(1580, 710), FIntPoint(1920, 1082) })
 	{
 		const int32 W = Size.X, H = Size.Y;
-		const FString Asset = FString::Printf(TEXT("/Game/ML/%s_%dx%d"), Network, W, H);
-		UNNEModelData* ModelData = LoadObject<UNNEModelData>(nullptr, *(Asset + TEXT(".") + FPaths::GetBaseFilename(Asset)));
-		if (!TestNotNull(Asset + TEXT(" loads"), ModelData)) continue;
-
-		// ---- CPU reference (also checks the signature: one [1, 10, H, W] input, fixed at the export size) ----
-		TSharedPtr<UE::NNE::IModelCPU> CpuModel = CpuRuntime->CreateModelCPU(ModelData);
-		TSharedPtr<UE::NNE::IModelInstanceCPU> Cpu = CpuModel.IsValid() ? CpuModel->CreateModelInstanceCPU() : nullptr;
-		if (!TestTrue(Asset + TEXT(" CPU model instance"), Cpu.IsValid())) continue;
-		const TConstArrayView<UE::NNE::FTensorDesc> InDescs = Cpu->GetInputTensorDescs();
-		const TConstArrayView<UE::NNE::FTensorDesc> OutDescs = Cpu->GetOutputTensorDescs();
-		if (!TestTrue(Asset + TEXT(" has one input and one output"), InDescs.Num() == 1 && OutDescs.Num() == 1)) continue;
-		const TConstArrayView<int32> Dims = InDescs[0].GetShape().GetData();
-		TestTrue(Asset + TEXT(" input is ue_buffers [1, 10, H, W] at its file's size"),
-			InDescs[0].GetName() == TEXT("ue_buffers") && Dims.Num() == 4 && Dims[1] == RawChannels && Dims[2] == H && Dims[3] == W);
-		TestEqual(Asset + TEXT(" output is denoised_rgb"), OutDescs[0].GetName(), FString(TEXT("denoised_rgb")));
+		const FString Tag = FString::Printf(TEXT("%s %dx%d"), *Asset, W, H);
 
 		const TArray<float> In = MakeInput(W, H, W + H);
 		TArray<float> Ref;
 		Ref.SetNumZeroed(OutChannels * W * H);
 		TArray<UE::NNE::FTensorShape> InShapes = { UE::NNE::FTensorShape::Make({ 1u, (uint32)RawChannels, (uint32)H, (uint32)W }) };
-		if (!TestTrue(Asset + TEXT(" CPU SetInputTensorShapes"), Cpu->SetInputTensorShapes(InShapes) == UE::NNE::EResultStatus::Ok)) continue;
+		if (!TestTrue(Tag + TEXT(" CPU SetInputTensorShapes"), Cpu->SetInputTensorShapes(InShapes) == UE::NNE::EResultStatus::Ok)) continue;
 		UE::NNE::FTensorBindingCPU InBinding{ const_cast<float*>(In.GetData()), (uint64)In.Num() * sizeof(float) };
 		UE::NNE::FTensorBindingCPU OutBinding{ Ref.GetData(), (uint64)Ref.Num() * sizeof(float) };
-		if (!TestTrue(Asset + TEXT(" CPU RunSync"), Cpu->RunSync({ InBinding }, { OutBinding }) == UE::NNE::IModelInstanceCPU::ERunSyncStatus::Ok)) continue;
+		if (!TestTrue(Tag + TEXT(" CPU RunSync"), Cpu->RunSync({ InBinding }, { OutBinding }) == UE::NNE::IModelInstanceCPU::ERunSyncStatus::Ok)) continue;
 
 		float RefMax = 0.f;
 		bool bRefValid = true;
 		for (float V : Ref) { bRefValid &= FMath::IsFinite(V) && V >= 0.f; RefMax = FMath::Max(RefMax, V); }
-		TestTrue(Asset + TEXT(" CPU output finite and nonnegative"), bRefValid);
-		TestTrue(Asset + TEXT(" CPU output not all zero"), RefMax > 0.f);
+		TestTrue(Tag + TEXT(" CPU output finite and nonnegative"), bRefValid);
+		TestTrue(Tag + TEXT(" CPU output not all zero"), RefMax > 0.f);
 
 		// ---- DirectML through RDG, as FSLDenoiserRayRepair runs it ----
-		if (!DmlRuntime.IsValid()) continue;
-		TSharedPtr<UE::NNE::IModelRDG> DmlModel = DmlRuntime->CreateModelRDG(ModelData);
-		TSharedPtr<UE::NNE::IModelInstanceRDG> Dml = DmlModel.IsValid() ? DmlModel->CreateModelInstanceRDG() : nullptr;
-		if (!TestTrue(Asset + TEXT(" DirectML model instance"), Dml.IsValid())) continue;
+		if (!Dml.IsValid()) continue;
 
 		TArray<float> Out;
 		Out.SetNumZeroed(Ref.Num());
@@ -150,8 +159,8 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 		});
 		FlushRenderingCommands();
 
-		if (!TestTrue(Asset + TEXT(" DirectML SetInputTensorShapes"), bShapesOk)) continue;
-		if (!TestTrue(Asset + TEXT(" DirectML EnqueueRDG + readback"), bEnqueueOk)) continue;
+		if (!TestTrue(Tag + TEXT(" DirectML SetInputTensorShapes"), bShapesOk)) continue;
+		if (!TestTrue(Tag + TEXT(" DirectML EnqueueRDG + readback"), bEnqueueOk)) continue;
 
 		double MaxDiff = 0.0, SumDiff = 0.0;
 		bool bValid = true;
@@ -163,10 +172,11 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 			SumDiff += D;
 		}
 		const double RelMax = MaxDiff / FMath::Max((double)RefMax, 1e-6);
-		AddInfo(FString::Printf(TEXT("%s: DirectML vs CPU max abs diff %.3g (%.2e of output max %.3g), mean %.3g; first run incl. upload/readback %.1f ms"),
-			*Asset, MaxDiff, RelMax, RefMax, SumDiff / Out.Num(), GpuMs));
-		TestTrue(Asset + TEXT(" DirectML output finite and nonnegative"), bValid);
-		TestTrue(Asset + TEXT(" DirectML matches CPU (max diff < 1% of output range)"), RelMax < 1e-2);
+		AddInfo(FString::Printf(TEXT("%s: DirectML vs CPU max abs diff %.3g (%.2e of output max %.3g), mean %.3g; run incl. upload/readback %.1f ms"),
+			*Tag, MaxDiff, RelMax, RefMax, SumDiff / Out.Num(), GpuMs));
+		TestTrue(Tag + TEXT(" DirectML output finite and nonnegative"), bValid);
+		TestTrue(Tag + TEXT(" DirectML matches CPU (max diff < 1% of output range)"), RelMax < 1e-2);
+	}
 	}
 	return true;
 }

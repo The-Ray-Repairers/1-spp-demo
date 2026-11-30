@@ -407,6 +407,7 @@ class FSLRayRepairPreprocessCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColorTexture)
 		SHADER_PARAMETER(FUintVector2, ViewRectMin)
 		SHADER_PARAMETER(FUintVector2, TensorSize)
+		SHADER_PARAMETER(FUintVector2, TensorOffset)   // centred crop of a larger view
 		SHADER_PARAMETER(uint32, InputEncoding)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GuideAlbedo)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GuideNormal)
@@ -431,6 +432,8 @@ class FSLRayRepairMotionCS : public FGlobalShader
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
 		SHADER_PARAMETER(FUintVector2, ViewRectMin)
 		SHADER_PARAMETER(FUintVector2, TensorSize)
+		SHADER_PARAMETER(FUintVector2, TensorOffset)   // centred crop of a larger view
+		SHADER_PARAMETER(FUintVector2, ViewSize)
 		SHADER_PARAMETER(FMatrix44f, ClipToPrevClip)   // this frame's clip space to last frame's, computed by the pass
 		SHADER_PARAMETER(uint32, UseVelocity)          // 0 when path tracing: the base pass that writes velocity did not run
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, GuideMotion)   // SLGuides motion: xy delta UV, z 1 where it is object velocity
@@ -454,6 +457,7 @@ class FSLRayRepairPostprocessCS : public FGlobalShader
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutputTexture)
 		SHADER_PARAMETER(FUintVector2, ViewRectMin)
 		SHADER_PARAMETER(FUintVector2, TensorSize)
+		SHADER_PARAMETER(FUintVector2, TensorOffset)   // centred crop of a larger view
 		SHADER_PARAMETER(uint32, FirstChannel)   // 0 for denoised_rgb; debug views show other ue_buffers channels
 		SHADER_PARAMETER(float, Scale)
 		SHADER_PARAMETER(float, Bias)

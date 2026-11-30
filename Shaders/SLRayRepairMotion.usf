@@ -23,7 +23,9 @@
 #include "/Engine/Private/DeferredShadingCommon.ush"   // LookupDeviceZ, DecodeVelocityFromTexture
 
 uint2 ViewRectMin;
-uint2 TensorSize;                      // (W, H) of the model input == view rect size
+uint2 TensorSize;                      // (W, H) of the model input (the view rect, or a centred crop of it)
+uint2 TensorOffset;                    // tensor origin inside the view rect (centred crop when the view is larger)
+uint2 ViewSize;                        // (W, H) of the view rect; motion is in view pixels
 float4x4 ClipToPrevClip;               // this frame's clip space to last frame's
 uint UseVelocity;
 Texture2D<float4> GuideMotion;         // view-rect sized, origin (0, 0): xy delta UV, z 1 where it is velocity
@@ -35,9 +37,9 @@ void MainCS(uint3 Id : SV_DispatchThreadID)
 {
     if (any(Id.xy >= TensorSize)) return;
 
-    uint2  Pixel      = ViewRectMin + Id.xy;
+    uint2  Pixel      = ViewRectMin + TensorOffset + Id.xy;
     float2 BufferUV   = (float2(Pixel) + 0.5) * View.BufferSizeAndInvSize.zw;
-    float2 ViewportUV = (float2(Id.xy) + 0.5) / float2(TensorSize);
+    float2 ViewportUV = (float2(TensorOffset + Id.xy) + 0.5) / float2(ViewSize);
     float2 ScreenPos  = ViewportUV * float2(2, -2) + float2(-1, 1);
 
     // Camera-only motion: where this surface point was on screen last frame.
@@ -52,11 +54,11 @@ void MainCS(uint3 Id : SV_DispatchThreadID)
         DeltaUV = DecodeVelocityFromTexture(Encoded).xy * float2(-0.5, 0.5);
     if (UseGuideMotion != 0)
     {
-        float4 Guide = GuideMotion.Load(int3(Id.xy, 0));
+        float4 Guide = GuideMotion.Load(int3(TensorOffset + Id.xy, 0));
         if (Guide.z > 0) DeltaUV = Guide.xy;
     }
 
-    float2 MotionPx = DeltaUV * float2(TensorSize);
+    float2 MotionPx = DeltaUV * float2(ViewSize);
     if (any(!IsFinite(MotionPx))) MotionPx = 0;
 
     uint Plane = TensorSize.x * TensorSize.y;

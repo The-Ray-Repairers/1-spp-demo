@@ -58,19 +58,20 @@ TAutoConsoleVariable<int32> CVarSLDenoiserMethod(
 
 /**
  * NNE model asset loaded by the Direct denoiser (method 5): a format v1 export from neural-denoiser's
- * denoiser/export_ue.py (fine-tuned on UE data, runs/ue_ft_direct). Exports have a fixed size, so the path
- * may contain {size}, which the pass replaces with the view-rect size (e.g. 1920x1080); the default picks
- * /Game/ML/Direct_1920x1080 or /Game/ML/Direct_640x360.
+ * denoiser/export_ue.py (fine-tuned on UE data, runs/ue_ft_direct). The default, /Game/ML/Direct, is that export
+ * passed through Scripts/make_dynamic_size_onnx.py, so it runs at any view size (identical to the fixed-size
+ * exports at their sizes). For fixed-size exports the path may contain {size}, which the pass replaces with the
+ * view-rect size, e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080.
  * String CVars cannot be ECVF_RenderThreadSafe, so the render thread reads
  * a copy that the change callback forwards via a render command.
  */
-static FString GSLRayRepairModelPath_RenderThread = TEXT("/Game/ML/Direct_{size}");
+static FString GSLRayRepairModelPath_RenderThread = TEXT("/Game/ML/Direct");
 static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 	TEXT("SL.Denoiser.RayRepair.Model"),
 	GSLRayRepairModelPath_RenderThread,
 	TEXT("NNE model data asset for SL.Denoiser.Method 5 (Direct), exported by neural-denoiser's denoiser/export_ue.py.\n")
-	TEXT("{size} in the path becomes the view-rect size, e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080.\n")
-	TEXT("Static exports must equal the view rect (use r.ScreenPercentage 100). Changing it reloads the model on the next frame."),
+	TEXT("The default runs at any view size. For fixed-size exports, {size} in the path becomes the view-rect size,\n")
+	TEXT("e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080. Changing it reloads the model on the next frame."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
 	{
 		ENQUEUE_RENDER_COMMAND(SLRayRepairSetModel)([Path = Var->GetString()](FRHICommandListImmediate&)
@@ -82,10 +83,10 @@ static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 
 /**
  * NNE model asset for the KPN denoiser (method 6): a format v1 export with the kernel-prediction head
- * (neural-denoiser --head kpn, fine-tuned on UE data, runs/ue_ft_kpn). Same {size} rule as
- * SL.Denoiser.RayRepair.Model: the default picks /Game/ML/KPN_1920x1080 or /Game/ML/KPN_640x360.
+ * (neural-denoiser --head kpn, fine-tuned on UE data, runs/ue_ft_kpn). The default, /Game/ML/KPN, runs at any
+ * view size (Scripts/make_dynamic_size_onnx.py); the same {size} rule as SL.Denoiser.RayRepair.Model applies.
  */
-static FString GSLRayRepairKPNModelPath_RenderThread = TEXT("/Game/ML/KPN_{size}");
+static FString GSLRayRepairKPNModelPath_RenderThread = TEXT("/Game/ML/KPN");
 static TAutoConsoleVariable<FString> CVarSLRayRepairKPNModel(
 	TEXT("SL.Denoiser.RayRepairKPN.Model"),
 	GSLRayRepairKPNModelPath_RenderThread,
@@ -1035,12 +1036,26 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 		return Input;
 	}
 
-	// Dynamic models follow the view rect; static exports must match it exactly.
+	// Dynamic models follow the view rect. A fixed-size export runs on the centred WxH region of a view at least
+	// that large (e.g. 1920x1082 from a PIE window's border) and leaves the rest of the view noisy; smaller views
+	// cannot run it.
 	const FIntRect ViewRect = Input.ViewRect;
+	FIntPoint TensorOffset = FIntPoint::ZeroValue;
 	if (ViewRect.Size() != TensorSize)
 	{
 		const bool bResized = bDynamicSize && ViewRect.Width() > 0 && ViewRect.Height() > 0 && ResizeTo(ViewRect.Size());
-		if (!bResized)
+		const bool bCrop = !bResized && TensorSize.X > 0 && ViewRect.Width() >= TensorSize.X && ViewRect.Height() >= TensorSize.Y;
+		if (bCrop)
+		{
+			TensorOffset = (ViewRect.Size() - TensorSize) / 2;
+			if (LastWarnedSize != ViewRect.Size())
+			{
+				UE_LOG(LogTemp, Display, TEXT("SLDenoiser%s: view rect %dx%d is larger than model %dx%d; running on its centred region, the border stays noisy"),
+					*Name, ViewRect.Width(), ViewRect.Height(), TensorSize.X, TensorSize.Y);
+				LastWarnedSize = ViewRect.Size();
+			}
+		}
+		else if (!bResized)
 		{
 			if (LastWarnedSize != ViewRect.Size())
 			{
@@ -1069,6 +1084,7 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 	const uint32 Plane = static_cast<uint32>(TensorSize.X) * static_cast<uint32>(TensorSize.Y);
 	const FUintVector2 ViewRectMin(static_cast<uint32>(ViewRect.Min.X), static_cast<uint32>(ViewRect.Min.Y));
 	const FUintVector2 TensorSizeU(static_cast<uint32>(TensorSize.X), static_cast<uint32>(TensorSize.Y));
+	const FUintVector2 TensorOffsetU(static_cast<uint32>(TensorOffset.X), static_cast<uint32>(TensorOffset.Y));
 	const FIntVector GroupCount = FComputeShaderUtils::GetGroupCount(TensorSize, 8);
 
 	TArray<UE::NNE::FTensorBindingRDG> InputBindings;
@@ -1077,7 +1093,10 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 	OutputBindings.SetNum(NumOutputs);
 
 	// Guide textures are view-rect sized; use one only if it covers the tensor.
-	auto Fits = [&](FRDGTextureRef T) { return T && T->Desc.Extent.X >= TensorSize.X && T->Desc.Extent.Y >= TensorSize.Y; };
+	auto Fits = [&](FRDGTextureRef T)
+	{
+		return T && T->Desc.Extent.X >= TensorOffset.X + TensorSize.X && T->Desc.Extent.Y >= TensorOffset.Y + TensorSize.Y;
+	};
 
 	// 1. Preprocess: scene color + decoded G-Buffer -> ue_buffers [1, 10, H, W]
 	FRDGBufferRef InputTensorBuffer = GraphBuilder.CreateBuffer(
@@ -1090,6 +1109,7 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 		Params->SceneColorTexture = Input.Texture;
 		Params->ViewRectMin       = ViewRectMin;
 		Params->TensorSize        = TensorSizeU;
+		Params->TensorOffset      = TensorOffsetU;
 		Params->InputEncoding     = static_cast<uint32>(Encoding);
 		// Path traced frames have no G-Buffer. Take base colour and normals from the SLGuides base pass,
 		// else from the path tracer's own guides (SL.Denoiser.RayRepair.Albedo).
@@ -1140,6 +1160,8 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 		Params->SceneTextures = Context.SceneTextures;
 		Params->ViewRectMin   = ViewRectMin;
 		Params->TensorSize    = TensorSizeU;
+		Params->TensorOffset  = TensorOffsetU;
+		Params->ViewSize      = FUintVector2(static_cast<uint32>(ViewRect.Width()), static_cast<uint32>(ViewRect.Height()));
 		// Clip space to last frame's clip space, from this pass's own record of the camera. Doubles, then one
 		// cast of the (well-conditioned) product, so large world coordinates do not lose precision.
 		const FViewMatrices& Matrices = View.ViewMatrices;
@@ -1207,7 +1229,8 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 	const int32 DebugView = CVarSLRayRepairDebug.GetValueOnRenderThread();
 	static const TCHAR* DebugViewNames[] = { TEXT("denoised_rgb"), TEXT("denoised_rgb"),
 		TEXT("DEBUG: input colour (ue_buffers 0-2)"), TEXT("DEBUG: base colour (ue_buffers 3-5)"), TEXT("DEBUG: normals (ue_buffers 6-8)") };
-	SetStatus(FString::Printf(TEXT("%s ran at %dx%d: %u frames%s. Albedo/normals: %s. Showing %s"), *Name, TensorSize.X, TensorSize.Y, Run,
+	SetStatus(FString::Printf(TEXT("%s ran at %dx%d%s: %u frames%s. Albedo/normals: %s. Showing %s"), *Name, TensorSize.X, TensorSize.Y,
+		TensorOffset == FIntPoint::ZeroValue ? TEXT("") : *FString::Printf(TEXT(" (centre of a %dx%d view; the border is noisy)"), ViewRect.Width(), ViewRect.Height()), Run,
 		Hidden.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", recurrent state carried on %u"), WithHistory),
 		*GuideSource, DebugViewNames[FMath::Clamp(DebugView, 0, 4)]), false);
 
@@ -1268,6 +1291,11 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 	FRDGTextureDesc OutputDesc = Input.Texture->Desc;
 	OutputDesc.Flags |= TexCreate_UAV | TexCreate_ShaderResource;
 	FRDGTextureRef OutputTexture = GraphBuilder.CreateTexture(OutputDesc, TEXT("RayRepair.Output"));
+	if (TensorSize != ViewRect.Size())
+	{
+		// Centred crop: start from the noisy frame so the part of the view the model does not cover stays defined.
+		AddCopyTexturePass(GraphBuilder, Input.Texture, OutputTexture);
+	}
 	{
 		FSLRayRepairPostprocessCS::FParameters* Params = GraphBuilder.AllocParameters<FSLRayRepairPostprocessCS::FParameters>();
 		// Debug views 2-4 show ue_buffers through the same pass instead of the network's output.
@@ -1276,6 +1304,7 @@ FScreenPassTexture FSLDenoiserRayRepair::Apply(
 		Params->OutputTexture = GraphBuilder.CreateUAV(OutputTexture);
 		Params->ViewRectMin   = ViewRectMin;
 		Params->TensorSize    = TensorSizeU;
+		Params->TensorOffset  = TensorOffsetU;
 		Params->FirstChannel  = bShowInput ? 3u * (DebugView - 2) : 0u;
 		Params->Scale         = DebugView == 4 ? 0.5f : 1.f;
 		Params->Bias          = DebugView == 4 ? 0.5f : 0.f;

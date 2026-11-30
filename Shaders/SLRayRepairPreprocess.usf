@@ -32,7 +32,8 @@
 
 Texture2D<float4> SceneColorTexture;
 uint2 ViewRectMin;
-uint2 TensorSize;                      // (W, H) of the model input == view rect size
+uint2 TensorSize;                      // (W, H) of the model input (the view rect, or a centred crop of it)
+uint2 TensorOffset;                    // tensor origin inside the view rect (centred crop when the view is larger)
 uint InputEncoding;                    // 0 = format v1, 1 = NoiseBase
 Texture2D<float4> GuideAlbedo;         // view-rect sized, origin (0, 0); rgb used
 Texture2D<float4> GuideNormal;         // world space in xyz
@@ -54,7 +55,7 @@ void MainCS(uint3 Id : SV_DispatchThreadID)
         ViewInfo[1] = View.OneOverPreExposure;
     }
 
-    uint2  Pixel    = ViewRectMin + Id.xy;
+    uint2  Pixel    = ViewRectMin + TensorOffset + Id.xy;
     float2 BufferUV = (float2(Pixel) + 0.5) * View.BufferSizeAndInvSize.zw;
 
     float3 Color = SceneColorTexture.Load(int3(Pixel, 0)).rgb;
@@ -62,8 +63,8 @@ void MainCS(uint3 Id : SV_DispatchThreadID)
     float3 Normal;
     if (UseGuides != 0)
     {
-        BaseColor = GuideAlbedo.Load(int3(Id.xy, 0)).rgb;
-        float3 N = GuideNormal.Load(int3(Id.xy, 0)).xyz;
+        BaseColor = GuideAlbedo.Load(int3(TensorOffset + Id.xy, 0)).rgb;
+        float3 N = GuideNormal.Load(int3(TensorOffset + Id.xy, 0)).xyz;
         float Len = length(N);
         Normal = Len > 1e-4 && LookupDeviceZ(BufferUV) > 0.0 ? N / Len : float3(0, 0, 0);
     }

@@ -17,6 +17,7 @@ Buffer<float> InputTensor;             // 3 * H * W floats
 RWTexture2D<float4> OutputTexture;     // same desc as SceneColor
 uint2 ViewRectMin;
 uint2 TensorSize;                      // (W, H)
+uint2 TensorOffset;                    // tensor origin inside the view rect (centred crop when the view is larger)
 uint FirstChannel;                     // tensor channel shown as red; green and blue follow
 float Scale;                           // output = value * Scale + Bias (1, 0 for denoised_rgb)
 float Bias;
@@ -31,5 +32,5 @@ void MainCS(uint3 Id : SV_DispatchThreadID)
 
     uint C = FirstChannel * Plane + I;
     float3 Value = float3(InputTensor[C], InputTensor[C + Plane], InputTensor[C + 2 * Plane]);
-    OutputTexture[ViewRectMin + Id.xy] = float4(Value * Scale + Bias, 1.0);
+    OutputTexture[ViewRectMin + TensorOffset + Id.xy] = float4(Value * Scale + Bias, 1.0);
 }
