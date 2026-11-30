@@ -66,6 +66,8 @@ ue-mcp.yml
 # Large third-party content kept local only (share outside git)
 /Content/Ft_Gothic_castle/
 /Content/AssassinGirl/
+/Content/Imidera/
+/Content/Chinese_Temple/
 
 # Per-run MRG config snapshots written by Scripts/mrg/render_dataset.py
 /Content/RayRepair/Cinematics/MRGConfig/Runs/
