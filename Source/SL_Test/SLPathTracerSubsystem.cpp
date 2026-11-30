@@ -49,7 +49,7 @@ TAutoConsoleVariable<int32> CVarSLPathTracerTargetSPP(
 
 extern TAutoConsoleVariable<int32> CVarSLDenoiserMethod;
 
-// Exposure lock for the neural methods (4-7). Auto exposure off keeps the final exposure fixed; the pre-exposure
+// Exposure lock for the neural methods (4-10). Auto exposure off keeps the final exposure fixed; the pre-exposure
 // override keeps the scale of pre-exposed SceneColor fixed at 1, so the network sees radiance on the same scale on
 // every frame (without it, eye adaptation still moves View.PreExposure, e.g. 2.4 <-> 6.14 in the first frames of a
 // play session). Pre-exposure is undone by the tonemapper, so the displayed image does not change.
@@ -171,7 +171,7 @@ void USLPathTracerSubsystem::Tick(float DeltaTime)
 			// NNE Candy Model requires fixed exposure since it's trained on display-referred sRGB.
 			// RayRepair, NBDirect and RayRepairMotion take HDR, but their training data had no eye adaptation, so
 			// pre-exposed SceneColor only stays on one scale frame to frame when exposure and pre-exposure are locked too.
-			bLockedExposure = MethodInt >= 4 && MethodInt <= 7;
+			bLockedExposure = MethodInt == int32(ESLDenoiserMethod::NNE) || SLIsRayRepairMethod(MethodInt);
 			SetNeuralExposureLock(bLockedExposure);
 			LastMethodInt = MethodInt;
 		}
@@ -203,6 +203,15 @@ void USLPathTracerSubsystem::Tick(float DeltaTime)
 			break;
 		case 7:
 			MethodName = TEXT("Motion (recurrent Ray Repair U-Net)");
+			break;
+		case 8:
+			MethodName = TEXT("Direct full res (Ray Repair U-Net)");
+			break;
+		case 9:
+			MethodName = TEXT("KPN full res (Ray Repair U-Net, kernel prediction)");
+			break;
+		case 10:
+			MethodName = TEXT("Motion full res (recurrent Ray Repair U-Net)");
 			break;
 		default:
 			MethodName = FString::Printf(TEXT("Unknown (%d)"), MethodInt);

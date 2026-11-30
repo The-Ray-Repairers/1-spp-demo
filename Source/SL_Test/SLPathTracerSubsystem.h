@@ -48,7 +48,7 @@ public:
 private:
 	TSharedPtr<FSLPathTracerResetViewExtension, ESPMode::ThreadSafe> ResetViewExtension;
 
-	/** SL.Denoiser.Method seen by the last Tick; the neural methods (4-7) lock auto-exposure while active. */
+	/** SL.Denoiser.Method seen by the last Tick; the neural methods (4-10) lock auto-exposure while active. */
 	int32 LastMethodInt = -1;
 	bool bLockedExposure = false;
 

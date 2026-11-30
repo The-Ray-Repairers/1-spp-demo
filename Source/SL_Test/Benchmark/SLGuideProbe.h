@@ -19,7 +19,7 @@ struct FSLGuideTextures
 /**
  * Renders the main view's depth and base pass once more each frame, as a custom render pass, and exports
  * first-hit guides from it. The path tracer skips the base pass, so this is how path traced frames get
- * G-Buffer data. Used by the Ray Repair neural denoisers (SL.Denoiser.Method 5-7); SVGF uses FSLGuideProbe.
+ * G-Buffer data. Used by the Ray Repair neural denoisers (SL.Denoiser.Method 5-10); SVGF uses FSLGuideProbe.
  */
 class FSLGuideCapture
 {

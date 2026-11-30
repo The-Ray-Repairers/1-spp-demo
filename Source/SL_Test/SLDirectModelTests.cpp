@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 //
 // Checks the format v1 networks, Direct (SL.Denoiser.Method 5, /Game/ML/Direct) and KPN (method 6, /Game/ML/KPN),
+// and their full-resolution exports (methods 8 and 9, /Game/ML/Direct_FullRes and /Game/ML/KPN_FullRes),
 // the way the pass runs them: on NNERuntimeORTDml through RDG, against NNERuntimeORTCpu on the same format v1
 // input. Fixed-size models run at their size; dynamic ones at export and editor viewport sizes. Needs a D3D12
 // RHI (for example -RenderOffscreen -dx12); under -nullrhi the DirectML half is skipped with a warning.
@@ -72,7 +73,7 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 		AddWarning(TEXT("NNERuntimeORTDml unavailable (no D3D12 RHI?); only the CPU runtime was checked"));
 	}
 
-	for (const TCHAR* Network : { TEXT("Direct"), TEXT("KPN") })
+	for (const TCHAR* Network : { TEXT("Direct"), TEXT("KPN"), TEXT("Direct_FullRes"), TEXT("KPN_FullRes") })
 	{
 	const FString Asset = FString::Printf(TEXT("/Game/ML/%s"), Network);
 	UNNEModelData* ModelData = LoadObject<UNNEModelData>(nullptr, *(Asset + TEXT(".") + FPaths::GetBaseFilename(Asset)));

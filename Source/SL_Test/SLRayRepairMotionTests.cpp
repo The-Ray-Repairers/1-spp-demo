@@ -48,19 +48,20 @@ namespace SLRayRepairMotionTest
 	constexpr int32 W = 1920;
 	constexpr int32 H = 1080;
 
-	/** The input names and shapes the 1-spp-demo integration expects (UE_INTEGRATION.md, 3x model). */
+	/**
+	 * The input names and shapes the 1-spp-demo integration expects (UE_INTEGRATION.md). The U-Net runs at
+	 * 1/Scale of the view (3 for the s3area export of method 7, 1 for the full-resolution export of method 10),
+	 * padded to a multiple of 16; hidden state k is at 1/2^k of that.
+	 */
 	struct FExpected { const TCHAR* Name; TArray<int32> Shape; };
-	const TArray<FExpected>& ExpectedInputs()
+	TArray<FExpected> ExpectedInputs(int32 Scale)
 	{
-		static const TArray<FExpected> E = {
-			{ TEXT("ue_buffers"), { 1, 10, H, W } },
-			{ TEXT("motion_px"),  { 1, 2, H, W } },
-			{ TEXT("hidden_in0"), { 1, 32, 368, 640 } },
-			{ TEXT("hidden_in1"), { 1, 64, 184, 320 } },
-			{ TEXT("hidden_in2"), { 1, 128, 92, 160 } },
-			{ TEXT("hidden_in3"), { 1, 256, 46, 80 } },
-			{ TEXT("hidden_in4"), { 1, 256, 23, 40 } },
-		};
+		const int32 H0 = FMath::DivideAndRoundUp(H / Scale, 16) * 16;
+		const int32 W0 = FMath::DivideAndRoundUp(W / Scale, 16) * 16;
+		TArray<FExpected> E = { { TEXT("ue_buffers"), { 1, 10, H, W } }, { TEXT("motion_px"), { 1, 2, H, W } } };
+		const TCHAR* Names[] = { TEXT("hidden_in0"), TEXT("hidden_in1"), TEXT("hidden_in2"), TEXT("hidden_in3"), TEXT("hidden_in4") };
+		const int32 Channels[] = { 32, 64, 128, 256, 256 };
+		for (int32 k = 0; k < 5; ++k) E.Add({ Names[k], { 1, Channels[k], H0 >> k, W0 >> k } });
 		return E;
 	}
 
@@ -96,9 +97,12 @@ namespace SLRayRepairMotionTest
 	}
 
 	/**
-	 * Previous minus current pixel position. Frames 0-1: content moved 2 px left, so it was 2 px to the
-	 * right. Frame 2: random motion up to +-5000 px, which sends most samples far off-screen (camera cuts,
-	 * the sky, fast turns) and would make an out-of-bounds read in the warp page-fault.
+	 * Previous minus current pixel position. Frames 0-1: content moved 2 px left, so it was about 2 px to the
+	 * right. The motion is 2.3 px, not exactly 2: in the full-resolution model 2 px is exactly half a texel of
+	 * the 1/4-scale hidden state, so the last columns' warped positions land exactly on the edge test, and
+	 * DirectML and the CPU round that tie differently (up to 2.5% of hidden_out2's range in 3 edge columns).
+	 * Frame 2: random motion up to +-5000 px, which sends most samples far off-screen (camera cuts, the sky,
+	 * fast turns) and would make an out-of-bounds read in the warp page-fault.
 	 */
 	TArray<float> MakeMotion(int32 Frame)
 	{
@@ -106,7 +110,7 @@ namespace SLRayRepairMotionTest
 		M.SetNumZeroed(2 * W * H);
 		if (Frame < 2)
 		{
-			for (int32 i = 0; i < W * H; ++i) M[i] = 2.f;
+			for (int32 i = 0; i < W * H; ++i) M[i] = 2.3f;
 			return M;
 		}
 		FRandomStream Rng(77);
@@ -141,14 +145,20 @@ bool FSLRayRepairMotionModelTest::RunTest(const FString& Parameters)
 
 	const TConstArrayView<UE::NNE::FTensorDesc> InDescs = Cpu->GetInputTensorDescs();
 	const TConstArrayView<UE::NNE::FTensorDesc> OutDescs = Cpu->GetOutputTensorDescs();
-	if (!TestEqual(TEXT("Input count"), InDescs.Num(), ExpectedInputs().Num())) return false;
+	// Network scale from hidden_in0's width: 3 (s3area export, method 7) or 1 (full-resolution export, method 10).
+	const int32 Hidden0Width = InDescs.Num() > 2 && InDescs[2].GetShape().Rank() == 4 ? InDescs[2].GetShape().GetData()[3] : 0;
+	const int32 NetworkScale = Hidden0Width == W ? 1 : Hidden0Width == W / 3 ? 3 : 0;
+	if (!TestTrue(FString::Printf(TEXT("hidden_in0 width %d matches a 1x or 1/3-scale network"), Hidden0Width), NetworkScale != 0)) return false;
+	AddInfo(FString::Printf(TEXT("%s: network at 1/%d scale"), *Path, NetworkScale));
+	const TArray<FExpected> Expected = ExpectedInputs(NetworkScale);
+	if (!TestEqual(TEXT("Input count"), InDescs.Num(), Expected.Num())) return false;
 	if (!TestEqual(TEXT("Output count (denoised_rgb + 5 hidden)"), OutDescs.Num(), 6)) return false;
 	TArray<UE::NNE::FTensorShape> InShapes;
 	for (int32 i = 0; i < InDescs.Num(); ++i)
 	{
-		TestEqual(FString::Printf(TEXT("Input %d name"), i), InDescs[i].GetName(), FString(ExpectedInputs()[i].Name));
+		TestEqual(FString::Printf(TEXT("Input %d name"), i), InDescs[i].GetName(), FString(Expected[i].Name));
 		TestEqual(FString::Printf(TEXT("%s shape"), *InDescs[i].GetName()),
-			Shape(InDescs[i].GetShape().GetData()), Shape(ExpectedInputs()[i].Shape));
+			Shape(InDescs[i].GetShape().GetData()), Shape(Expected[i].Shape));
 		InShapes.Add(UE::NNE::FTensorShape::MakeFromSymbolic(InDescs[i].GetShape()));
 	}
 	TestEqual(TEXT("Output 0 name"), OutDescs[0].GetName(), FString(TEXT("denoised_rgb")));

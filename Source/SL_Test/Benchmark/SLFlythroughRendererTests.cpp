@@ -39,6 +39,10 @@ bool FSLFlythroughRendererTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("KPN routes to method 6"), Find(TEXT("KPN_Direct")).DenoiserMethod, 6);
     TestEqual(TEXT("Motion routes to method 7"), Find(TEXT("Ours_Motion")).DenoiserMethod, 7);
     TestEqual(TEXT("Recurrent model settles before the first frame"), Find(TEXT("Ours_Motion")).WarmUpFrames, 8);
+    TestEqual(TEXT("Direct full res routes to method 8"), Find(TEXT("Ours_FullRes")).DenoiserMethod, 8);
+    TestEqual(TEXT("KPN full res routes to method 9"), Find(TEXT("KPN_Direct_FullRes")).DenoiserMethod, 9);
+    TestEqual(TEXT("Motion full res routes to method 10"), Find(TEXT("Ours_Motion_FullRes")).DenoiserMethod, 10);
+    TestEqual(TEXT("Full-res recurrent model settles too"), Find(TEXT("Ours_Motion_FullRes")).WarmUpFrames, 8);
     FText Reason;
     TestFalse(TEXT("Unknown method remains blocked"), Capture->IsMethodAvailable(INDEX_NONE, Reason));
     TestFalse(TEXT("Unavailable reason supplied"), Reason.IsEmpty());

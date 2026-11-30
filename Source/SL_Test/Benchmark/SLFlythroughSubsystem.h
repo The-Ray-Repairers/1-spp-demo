@@ -158,6 +158,7 @@ public:
 private:
 	friend class FSLRecordedPathViewTest;
 	friend class FSLFlythroughRendererTest;
+	friend class USLMethodTimingSubsystem;   // SL.Benchmark.Timing reuses the method setup without a camera path
 	friend class FSLRecordedPathDeleteTest;
 	const FSLRecordedCameraPath* GetRecordedPath() const;
 	FString GetPathFolder() const;
