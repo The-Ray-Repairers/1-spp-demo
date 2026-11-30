@@ -58,10 +58,10 @@ TAutoConsoleVariable<int32> CVarSLDenoiserMethod(
 
 /**
  * NNE model asset loaded by the Direct denoiser (method 5): a format v1 export from neural-denoiser's
- * denoiser/export_ue.py (fine-tuned on UE data, runs/ue_ft_direct). The default, /Game/ML/Direct, is that export
- * passed through Scripts/make_dynamic_size_onnx.py, so it runs at any view size (identical to the fixed-size
- * exports at their sizes). For fixed-size exports the path may contain {size}, which the pass replaces with the
- * view-rect size, e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080.
+ * denoiser/export_ue.py (fine-tuned on UE data, runs/ue_ft_direct). The default, /Game/ML/Direct, is the 1920x1080
+ * upscale + colour-fix export (nb_direct_ue_ft_v1_upscale_colourfix_1920x1080: network at 1/3 scale, area down,
+ * remodulated up, energy=tile); it runs at 1920x1080 or on the centred 1920x1080 region of a larger view. The path
+ * may contain {size}, which the pass replaces with the view-rect size, for one fixed-size asset per resolution.
  * String CVars cannot be ECVF_RenderThreadSafe, so the render thread reads
  * a copy that the change callback forwards via a render command.
  */
@@ -70,7 +70,7 @@ static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 	TEXT("SL.Denoiser.RayRepair.Model"),
 	GSLRayRepairModelPath_RenderThread,
 	TEXT("NNE model data asset for SL.Denoiser.Method 5 (Direct), exported by neural-denoiser's denoiser/export_ue.py.\n")
-	TEXT("The default runs at any view size. For fixed-size exports, {size} in the path becomes the view-rect size,\n")
+	TEXT("The default runs at 1920x1080 (or the centre of a larger view). {size} in the path becomes the view-rect size,\n")
 	TEXT("e.g. /Game/ML/Direct_{size} -> /Game/ML/Direct_1920x1080. Changing it reloads the model on the next frame."),
 	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Var)
 	{
@@ -83,8 +83,8 @@ static TAutoConsoleVariable<FString> CVarSLRayRepairModel(
 
 /**
  * NNE model asset for the KPN denoiser (method 6): a format v1 export with the kernel-prediction head
- * (neural-denoiser --head kpn, fine-tuned on UE data, runs/ue_ft_kpn). The default, /Game/ML/KPN, runs at any
- * view size (Scripts/make_dynamic_size_onnx.py); the same {size} rule as SL.Denoiser.RayRepair.Model applies.
+ * (neural-denoiser --head kpn, fine-tuned on UE data, runs/ue_ft_kpn). The default, /Game/ML/KPN, is the 1920x1080
+ * upscale + colour-fix export, with the same size behaviour and {size} rule as SL.Denoiser.RayRepair.Model.
  */
 static FString GSLRayRepairKPNModelPath_RenderThread = TEXT("/Game/ML/KPN");
 static TAutoConsoleVariable<FString> CVarSLRayRepairKPNModel(

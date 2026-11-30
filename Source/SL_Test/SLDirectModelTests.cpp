@@ -1,9 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 //
 // Checks the format v1 networks, Direct (SL.Denoiser.Method 5, /Game/ML/Direct) and KPN (method 6, /Game/ML/KPN),
-// which run at any view size, at their export sizes and at editor viewport sizes, the way the pass runs them:
-// on NNERuntimeORTDml through RDG, against NNERuntimeORTCpu on the same format v1 input. Needs a D3D12 RHI (for example -RenderOffscreen -dx12); under -nullrhi the DirectML
-// half is skipped with a warning.
+// the way the pass runs them: on NNERuntimeORTDml through RDG, against NNERuntimeORTCpu on the same format v1
+// input. Fixed-size models run at their size; dynamic ones at export and editor viewport sizes. Needs a D3D12
+// RHI (for example -RenderOffscreen -dx12); under -nullrhi the DirectML half is skipped with a warning.
 
 #include "CoreMinimal.h"
 
@@ -78,7 +78,7 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 	UNNEModelData* ModelData = LoadObject<UNNEModelData>(nullptr, *(Asset + TEXT(".") + FPaths::GetBaseFilename(Asset)));
 	if (!TestNotNull(Asset + TEXT(" loads"), ModelData)) continue;
 
-	// ---- Signature: one ue_buffers [1, 10, H, W] input with dynamic H, W, one denoised_rgb output ----
+	// ---- Signature: one ue_buffers [1, 10, H, W] input (fixed or dynamic H, W), one denoised_rgb output ----
 	TSharedPtr<UE::NNE::IModelCPU> CpuModel = CpuRuntime->CreateModelCPU(ModelData);
 	TSharedPtr<UE::NNE::IModelInstanceCPU> Cpu = CpuModel.IsValid() ? CpuModel->CreateModelInstanceCPU() : nullptr;
 	if (!TestTrue(Asset + TEXT(" CPU model instance"), Cpu.IsValid())) continue;
@@ -86,9 +86,16 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 	const TConstArrayView<UE::NNE::FTensorDesc> OutDescs = Cpu->GetOutputTensorDescs();
 	if (!TestTrue(Asset + TEXT(" has one input and one output"), InDescs.Num() == 1 && OutDescs.Num() == 1)) continue;
 	const TConstArrayView<int32> Dims = InDescs[0].GetShape().GetData();
-	TestTrue(Asset + TEXT(" input is ue_buffers [1, 10, H, W] with dynamic H, W"),
-		InDescs[0].GetName() == TEXT("ue_buffers") && Dims.Num() == 4 && Dims[1] == RawChannels && Dims[2] < 0 && Dims[3] < 0);
+	if (!TestTrue(Asset + TEXT(" input is ue_buffers [1, 10, H, W]"),
+		InDescs[0].GetName() == TEXT("ue_buffers") && Dims.Num() == 4 && Dims[1] == RawChannels)) continue;
 	TestEqual(Asset + TEXT(" output is denoised_rgb"), OutDescs[0].GetName(), FString(TEXT("denoised_rgb")));
+	const bool bDynamic = Dims[2] < 0 || Dims[3] < 0;
+	// Dynamic models: export sizes, a play-in-editor viewport, and a PIE window with a 2-pixel border.
+	// Fixed-size models: their own size (the pass runs them on a centred crop of larger views).
+	TArray<FIntPoint> Sizes;
+	if (bDynamic) Sizes = { FIntPoint(1920, 1080), FIntPoint(640, 360), FIntPoint(1580, 710), FIntPoint(1920, 1082) };
+	else Sizes = { FIntPoint(Dims[3], Dims[2]) };
+	AddInfo(FString::Printf(TEXT("%s: %s input"), *Asset, bDynamic ? TEXT("dynamic") : *FString::Printf(TEXT("fixed %dx%d"), Dims[3], Dims[2])));
 
 	TSharedPtr<UE::NNE::IModelInstanceRDG> Dml;
 	if (DmlRuntime.IsValid())
@@ -98,8 +105,7 @@ bool FSLDirectModelTest::RunTest(const FString& Parameters)
 		TestTrue(Asset + TEXT(" DirectML model instance"), Dml.IsValid());
 	}
 
-	// The export sizes, a play-in-editor viewport, and a PIE window with a 2-pixel border.
-	for (const FIntPoint Size : { FIntPoint(1920, 1080), FIntPoint(640, 360), FIntPoint(1580, 710), FIntPoint(1920, 1082) })
+	for (const FIntPoint Size : Sizes)
 	{
 		const int32 W = Size.X, H = Size.Y;
 		const FString Tag = FString::Printf(TEXT("%s %dx%d"), *Asset, W, H);

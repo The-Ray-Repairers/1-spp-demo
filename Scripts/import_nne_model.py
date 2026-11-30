@@ -9,11 +9,11 @@ The destination folder defaults to /Game/ML and the asset name to the file name 
 Use forward slashes in the .onnx path: the commandlet unescapes backslashes.
 
 Examples: the three Ray Repair networks
-  .../import_nne_model.py C:/path/to/Direct.onnx             -> /Game/ML/Direct (method 5)
-  .../import_nne_model.py C:/path/to/KPN.onnx                -> /Game/ML/KPN (method 6)
-  .../import_nne_model.py C:/path/to/RayRepair_Motion.onnx   -> /Game/ML/RayRepair_Motion (method 7)
-Make fixed-size Direct/KPN exports size-independent with Scripts/make_dynamic_size_onnx.py first. Convert motion
-exports with Scripts/replace_gridsample_onnx.py, and fp16 ones with Scripts/move_casts_below_slices_onnx.py.
+  .../import_nne_model.py C:/path/to/nb_direct_ue_ft_v1_upscale_colourfix_1920x1080.onnx /Game/ML Direct  (method 5)
+  .../import_nne_model.py C:/path/to/nb_kpn_ue_ft_v1_upscale_colourfix_1920x1080.onnx /Game/ML KPN        (method 6)
+  .../import_nne_model.py C:/path/to/RayRepair_Motion.onnx                    -> /Game/ML/RayRepair_Motion (method 7)
+Exports without the upscale/colour fix can be made size-independent with Scripts/make_dynamic_size_onnx.py. Convert
+motion exports with Scripts/replace_gridsample_onnx.py, and fp16 ones with Scripts/move_casts_below_slices_onnx.py.
 """
 import os
 import sys
