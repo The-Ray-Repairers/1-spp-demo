@@ -30,6 +30,23 @@ def make_dynamic(model: onnx.ModelProto) -> list[str]:
     if not H or not W:
         raise SystemExit("ue_buffers already has a dynamic height/width")
 
+    # Only the scalar pad/crop constants can be rewritten. Anything else sized by the export (fixed resize targets,
+    # pooling matrices such as the upscale exports' energy=tile colour fix) would stay wrong at other sizes.
+    blockers = []
+    for n in g.node:
+        if n.op_type != "Constant":
+            continue
+        v = numpy_helper.to_array(n.attribute[0].t)
+        if v.size > 1 and v.ndim >= 2 and ({H, W} & set(v.shape)):
+            blockers.append(f"{n.name}: constant of shape {list(v.shape)}")
+        elif v.size > 1 and v.dtype.kind in "iu" and v.ndim == 1 and v.size <= 8 and {H, W} <= set(int(x) for x in v):
+            blockers.append(f"{n.name}: size constant {v.tolist()}")
+    for i in g.initializer:
+        if {H, W} & set(i.dims):
+            blockers.append(f"{i.name}: initializer of shape {list(i.dims)}")
+    if blockers:
+        raise SystemExit("this export has size-dependent pieces that cannot be made dynamic:\n  " + "\n  ".join(blockers[:8]))
+
     replaced = []
     new_nodes = [
         helper.make_node("Shape", ["ue_buffers"], ["/dyn/shape"]),
