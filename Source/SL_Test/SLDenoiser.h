@@ -55,7 +55,22 @@ enum class ESLDenoiserMethod : int32
 	 * Keeps hidden state across frames and reads a motion_px input.
 	 */
 	RayRepairMotion = 7,
+
+	/**
+	 * Methods 8-10: the same three networks exported at full resolution (no 1/3-scale network, no upscale or colour
+	 * fix): Direct (SL.Denoiser.RayRepairFullRes.Model), KPN (SL.Denoiser.RayRepairKPNFullRes.Model) and Motion
+	 * (SL.Denoiser.RayRepairMotionFullRes.Model). Each has its own pass instance, model and (Motion) hidden state.
+	 */
+	DirectFullRes = 8,
+	KPNFullRes = 9,
+	MotionFullRes = 10,
 };
+
+/** Methods 5-10 run a Ray Repair network through FSLDenoiserRayRepair. */
+inline bool SLIsRayRepairMethod(int32 Method)
+{
+	return Method >= int32(ESLDenoiserMethod::RayRepair) && Method <= int32(ESLDenoiserMethod::MotionFullRes);
+}
 
 // ---------------------------------------------------------------------------
 // FSLDenoiserContext — inputs passed to every denoiser pass.
@@ -130,6 +145,12 @@ public:
 		FRDGBuilder&          GraphBuilder,
 		const FSceneView&     View,
 		const FSLDenoiserContext& Context) = 0;
+
+	/**
+	 * Render thread: the method was switched away from. Free GPU memory held between frames (NNE model instances,
+	 * recurrent state); the next Apply recreates it.
+	 */
+	virtual void ReleaseResources() {}
 };
 
 // ---------------------------------------------------------------------------
@@ -364,7 +385,7 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// Ray Repair Denoisers (methods 5, 6 and 7)
+// Ray Repair Denoisers (methods 5-10)
 //
 // Run format v1 exports from neural-denoiser (denoiser/export_ue.py), models
 // rewrapped by Scripts/rewrap_rayrepair_onnx.py, or recurrent exports from
@@ -486,6 +507,9 @@ public:
 		FRDGBuilder&          GraphBuilder,
 		const FSceneView&     View,
 		const FSLDenoiserContext& Context) override;
+
+	/** Drops the model instance (its DirectML session and work buffers) and the recurrent state; reloads on next use. */
+	virtual void ReleaseResources() override;
 
 	/** Frames on which the model ran, and how many of those continued last frame's recurrent state. Any thread. */
 	uint32 GetFramesRun() const { return FramesRun.load(); }

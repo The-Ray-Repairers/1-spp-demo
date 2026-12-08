@@ -19,15 +19,25 @@ struct FMethod
 
 // The three Ray Repair networks. IDs stay as they were so existing renders/<Id> results still match:
 // "Ours" is Direct (method 5), "KPN_Direct" is KPN (method 6), "Ours_Motion" is Motion (method 7).
+// The full-resolution exports of the same networks are methods 8-10, with "_FullRes" IDs.
 inline int32 GetDenoiserMethod(FName Id)
 {
     if (Id == TEXT("Ours")) return 5;
     if (Id == TEXT("KPN_Direct")) return 6;
     if (Id == TEXT("Ours_Motion")) return 7;
+    if (Id == TEXT("Ours_FullRes")) return 8;
+    if (Id == TEXT("KPN_Direct_FullRes")) return 9;
+    if (Id == TEXT("Ours_Motion_FullRes")) return 10;
     return 0;
 }
 
-/** Model setting of a Ray Repair method (5 Direct, 6 KPN, 7 Motion), or nullptr. */
+/** Recurrent methods (Motion, 7 and 10) start from zero hidden state and need warm-up frames. */
+inline bool IsRecurrentMethod(int32 Method)
+{
+    return Method == 7 || Method == 10;
+}
+
+/** Model setting of a Ray Repair method (5 Direct, 6 KPN, 7 Motion; 8-10 their full-resolution exports), or nullptr. */
 inline const TCHAR* GetModelVariable(int32 Method)
 {
     switch (Method)
@@ -35,6 +45,9 @@ inline const TCHAR* GetModelVariable(int32 Method)
     case 5: return TEXT("SL.Denoiser.RayRepair.Model");
     case 6: return TEXT("SL.Denoiser.RayRepairKPN.Model");
     case 7: return TEXT("SL.Denoiser.RayRepairMotion.Model");
+    case 8: return TEXT("SL.Denoiser.RayRepairFullRes.Model");
+    case 9: return TEXT("SL.Denoiser.RayRepairKPNFullRes.Model");
+    case 10: return TEXT("SL.Denoiser.RayRepairMotionFullRes.Model");
     default: return nullptr;
     }
 }
@@ -84,6 +97,9 @@ inline const TArray<FMethod>& Get()
         {TEXT("Ours"), TEXT("Direct"), ESLComparisonAction::ApplyProfile, TEXT("")},
         {TEXT("KPN_Direct"), TEXT("KPN"), ESLComparisonAction::ApplyProfile, TEXT("")},
         {TEXT("Ours_Motion"), TEXT("Motion"), ESLComparisonAction::ApplyProfile, TEXT("")},
+        {TEXT("Ours_FullRes"), TEXT("Direct (full res)"), ESLComparisonAction::ApplyProfile, TEXT("")},
+        {TEXT("KPN_Direct_FullRes"), TEXT("KPN (full res)"), ESLComparisonAction::ApplyProfile, TEXT("")},
+        {TEXT("Ours_Motion_FullRes"), TEXT("Motion (full res)"), ESLComparisonAction::ApplyProfile, TEXT("")},
         {TEXT("OpenImageDenoise"), TEXT("Open Image Denoise"), ESLComparisonAction::ApplyProfile, TEXT("")}
     };
     return Methods;

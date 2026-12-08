@@ -23,6 +23,34 @@ see [Neural denoisers](#neural-denoisers-methods-5-6-and-7).
 Hardware ray tracing is required for normal benchmarks. A synthetic noise
 fallback supports pipeline testing without a ray-tracing GPU.
 
+## Basic setup
+
+To see the Ray Repair networks running live:
+
+1. Install **Unreal Engine 5.8**, **Visual Studio 2026** with the
+   *Game development with C++* workload, and NVIDIA's **DLSS plugin for UE 5.8**
+   (step 2 of [Developer setup](#developer-setup)). You need a GPU with hardware
+   ray tracing; we test on an RTX 3060 Ti.
+2. Clone the repository (about 4 GB):
+
+   ```powershell
+   git clone https://github.com/The-Ray-Repairers/1-spp-demo.git
+   ```
+
+3. Open `SL_Test.uproject`. When Unreal asks to rebuild the missing modules, click
+   **Yes**, then wait for the shaders to compile.
+4. Click **Play**. The default level, `LVL_RT_Room`, starts with the noisy 1-spp
+   path tracer.
+5. Press the backtick key (`` ` ``) to open the console, type `gm` and press Enter.
+6. In the panel, pick **Direct**, **KPN** or **Motion** under **Active Method**
+   to switch the live image to that network. Turn on **Live before / after** for
+   a draggable divider between the raw 1-spp image and the network's output.
+
+The "(full res)" entries run the same networks without downscaling and are much
+slower; on an 8 GB GPU, Motion (full res) runs out of memory and takes over a
+second per frame. The rest of this README covers building from the command line,
+benchmarks and the network details.
+
 ## Developer setup
 
 1. Install **Unreal Engine 5.8**, **Visual Studio 2026 (18.0 or newer)** with C++
@@ -70,11 +98,14 @@ button and returns movement/look input to the viewport. Click that button or ent
 exits the live comparison overlay.
 
 Rendering Comparisons, Active Method, and Flythrough Benchmark share this order:
-**1spp, 512spp, SVGF, DLSS, Direct, KPN, Motion, Open Image Denoise**.
+**1spp, 512spp, SVGF, DLSS, Direct, KPN, Motion, Direct (full res), KPN (full res),
+Motion (full res), Open Image Denoise**.
 Active Method selects the same full rendering profiles as Rendering Comparisons.
 DLSS uses Lumen + DLSS Ray Reconstruction. Direct, KPN and Motion are the Ray Repair networks
 (custom passes 5, 6 and 7). Their result folders keep the earlier IDs `Ours`, `KPN_Direct` and
-`Ours_Motion`.
+`Ours_Motion`. The "(full res)" entries are the same three networks exported at full
+resolution, without the 1/3-scale network (custom passes 8, 9 and 10; results in
+`Ours_FullRes`, `KPN_Direct_FullRes` and `Ours_Motion_FullRes`).
 Availability tooltips identify missing model assets. Single-view references are separate from flythrough GT runs. Each
 saved reference contains `output.png` and `capture.txt` under:
 
@@ -239,6 +270,9 @@ UnrealEditor-Cmd.exe SL_Test.uproject -run=pythonscript -EnablePlugins=PythonScr
 | `Direct` | Ray Repair U-Net with a direct head, `/Game/ML/Direct` (method 5); results in `Ours`. |
 | `KPN` | Ray Repair U-Net with a kernel-prediction head, `/Game/ML/KPN` (method 6); results in `KPN_Direct`. |
 | `Motion` | Recurrent, motion-aware Ray Repair U-Net, `/Game/ML/RayRepair_Motion` (method 7); results in `Ours_Motion`. Warms up 8 frames on the first pose. |
+| `Direct (full res)` | Direct at full resolution, `/Game/ML/Direct_FullRes` (method 8); results in `Ours_FullRes`. |
+| `KPN (full res)` | KPN at full resolution, `/Game/ML/KPN_FullRes` (method 9); results in `KPN_Direct_FullRes`. |
+| `Motion (full res)` | Motion at full resolution, `/Game/ML/RayRepair_Motion_FullRes` (method 10); results in `Ours_Motion_FullRes`. Warms up 8 frames on the first pose. |
 | `Open Image Denoise` | Engine OIDN spatial denoiser on 1-sample path tracing, using albedo and normal guides. |
 
 Open Image Denoise uses the enabled UE `OpenImageDenoise` plugin (Win64 x64).
@@ -360,6 +394,71 @@ selected when hardware ray tracing is available. Its default is `0`; use
 `SL.Flythrough.AllowSoftwareFallback 0` to require hardware rendering. Changing
 the switch during capture does not redirect that run's output.
 
+### Method timing in any level
+
+`SL.Benchmark.Timing` times every GM rendering method at the current camera, in any
+level; it needs no Flythrough Scenario or recorded path. Each method is set up exactly
+as the flythrough sets it up, runs until shader compilation is idle plus a warm-up (at
+least 60 frames, covering model load), and is then measured by wall-clock frame time:
+the frame is GPU-bound, and the NNE/DirectML network is not inside UE's GPU timers, so
+`stat gpu` and CSV `GPUTime` leave it out. 1-sample methods report the mean, median and
+p95 of the next 300 frames; 512spp reports the time from an accumulation reset to 512
+samples. Results go to the log and to `Saved/Benchmark/MethodTiming_<map>_<time>.csv`.
+
+```text
+SL.Benchmark.Timing                       every method, 300 frames each
+SL.Benchmark.Timing 200 only=Ours+Ours_FullRes+Ours   listed IDs, in that order
+SL.Benchmark.Timing 300 quit              exit the game when done (headless runs)
+```
+
+Use `+` between IDs on a command line (`-ExecCmds` splits on commas). For a headless
+run, for example:
+`UnrealEditor.exe SL_Test.uproject /Game/Levels/LVL_RT_Room -game -RenderOffscreen -dx12 -windowed -ResX=1920 -ResY=1080 -ForceRes -noxgeshadercompile -ExecCmds="r.SetRes 1920x1080w,r.ScreenPercentage 100,EnableCheats,BugItGo -150 400 300 -5.4 -95 0,SL.Benchmark.Timing 300 quit"`.
+Close other Unreal instances first: two instances path tracing on one GPU slow both.
+
+Imidera and Chinese Temple have no PlayerStart, and the project's third-person character
+falls out of both levels within seconds, after which every method times empty sky. Load
+them with a floating pawn and pin the camera: add `?game=/Script/Engine.GameModeBase` to
+the map path, then `EnableCheats,BugItGo <x y z pitch yaw roll>,` before the timing
+command.
+
+Measured 2026-11-29 on an RTX 3060 Ti (8 GB) at 1920x1080. Each value is the median frame
+time in ms; for 512spp it is the time to converge. Each level ran alone on the GPU.
+Path-tracer cost at a fixed pose varies by about 25% between runs, so compare methods
+within a column rather than across runs.
+
+| Method | RT Room | Imidera | Chinese Temple |
+|---|---:|---:|---:|
+| 1spp | 39.7 | 88.7 | 270.0 |
+| 512spp (converge) | 15.4 s | 37.4 s | 137.8 s |
+| SVGF | 42.1 | 91.8 | 318.3 |
+| DLSS-RR (Lumen) | 24.8 | 40.1 | 39.1 |
+| Direct (downscaled) | 48.3 | 105.6 | 323.7 |
+| KPN (downscaled) | 51.1 | 109.3 | 321.0 |
+| Motion (downscaled) | 54.2 | 109.7 | 325.6 |
+| Direct (full res) | 107.3 | 166.9 | 382.6 |
+| KPN (full res) | 130.5 | 187.9 | 403.4 |
+| Motion (full res) | 1105-1502 | 2184 | ~6500 |
+| OIDN | 1906 | 2096 | 2206 |
+
+Camera poses:
+
+| Level | Camera | `BugItGo` |
+|---|---|---|
+| RT Room | fixed pose | `-150 400 300 -5.4 -95 0` |
+| Imidera | CineCameraActor0 | `-643 12 279 3.8 180 0` |
+| Chinese Temple | CineCameraActor | `40378 -2080 10091 21.6 -157.2 0` |
+
+Full-res Motion is limited by memory, not compute. On its own in ONNX Runtime DirectML (synthetic
+inputs, no UE) it runs in about 216 ms but holds about 5.7 GB of VRAM: a 486 MB recurrent state
+read and written each frame, plus full-resolution warp and U-Net intermediates. Beside the path
+tracer it no longer fits in 8 GB and pages, so in UE it takes 1.1-1.5 s per frame in RT Room (two
+runs, depending on what else holds VRAM) and more in heavier levels. For comparison, Direct (full
+res) runs in about 44 ms and holds about 2 GB on its own.
+
+The temple view looks through translucent cloud cards and is VRAM-heavy. Beside it, full-res Motion
+frames take 5-15 s and raise D3D12 GPU-timeout warnings, so that value comes from 30 frames.
+
 ## Output layout and capture identity
 
 The **results root** depends on the selected path type and capture mode:
@@ -448,17 +547,20 @@ relevant rendering settings and restores them afterward.
 | `SL.PathTracer.ResetEveryFrame` | `1` | Reset accumulation every frame; `0` permits accumulation. |
 | `SL.PathTracer.TargetSPP` | `1` | Set hardware path-tracing samples or the synthetic fallback's noise scaling. |
 | `SL.NoiseFallback.Scale` | `1.0` | Synthetic noise intensity; `0` disables injected noise. |
-| `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` Direct, `6` KPN, `7` Motion. SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
+| `SL.Denoiser.Method` | `0` | Custom/debug pass: `0` none, `1` Gaussian, `2` bilateral, `3` diagnostic grid, `4` NNE Candy, `5` Direct, `6` KPN, `7` Motion, `8` Direct full res, `9` KPN full res, `10` Motion full res. SVGF, DLSS and OIDN use GM renderer profiles rather than this CVar. |
 | `SL.Denoiser.RayRepair.Model` | `/Game/ML/Direct` | NNE model asset for Direct/method 5 (format v1 export from `export_ue.py`). `{size}` in the path becomes the view size, for one fixed-size asset per resolution. Changing it reloads the model. |
 | `SL.Denoiser.RayRepairKPN.Model` | `/Game/ML/KPN` | NNE model asset for KPN/method 6 (format v1 export with `--head kpn`), same `{size}` rule. |
 | `SL.Denoiser.RayRepairMotion.Model` | `/Game/ML/RayRepair_Motion` | NNE model asset for Motion/method 7 (recurrent export from `export_onnx_ue.py`, converted with `Scripts/replace_gridsample_onnx.py`, and fp16 exports also with `Scripts/move_casts_below_slices_onnx.py`); changing it reloads the model and clears its state. |
+| `SL.Denoiser.RayRepairFullRes.Model` | `/Game/ML/Direct_FullRes` | NNE model asset for Direct full res/method 8; same `{size}` rule as method 5. |
+| `SL.Denoiser.RayRepairKPNFullRes.Model` | `/Game/ML/KPN_FullRes` | NNE model asset for KPN full res/method 9; same `{size}` rule. |
+| `SL.Denoiser.RayRepairMotionFullRes.Model` | `/Game/ML/RayRepair_Motion_FullRes` | NNE model asset for Motion full res/method 10 (converted with `Scripts/replace_gridsample_onnx.py`); changing it reloads the model and clears its state. |
 | `SL.Denoiser.GaussianBlur.Sigma` | `1.5` | Gaussian standard deviation in pixels; larger values blur more. |
 | `SL.Denoiser.Bilateral.SigmaSpatial` | `2.0` | Bilateral spatial neighborhood scale. |
 | `SL.Denoiser.Bilateral.SigmaColor` | `0.1` | Bilateral color similarity scale; smaller values preserve edges more strongly. |
 | `SL.Denoiser.Neural.DebugMode` | `0` | Placeholder visualization: `0` composite, `1` noisy color, `2` albedo, `3` normals, `4` depth, `5` motion vectors. |
 
 Selecting NNE Candy locks auto-exposure because its model expects display-referred
-images in the 0-255 range. Methods 5, 6 and 7 lock it as well. Methods 4-7 also set
+images in the 0-255 range. Methods 5-10 lock it as well. Methods 4-10 also set
 `r.EyeAdaptation.PreExposureOverride 1`, so pre-exposed HDR input stays on one scale
 between frames; without it, eye adaptation still moves the pre-exposure (2.4 to 6.1
 in the first frames of a play session). The tonemapper undoes the pre-exposure, so
@@ -466,7 +568,7 @@ the displayed image does not depend on it. Switching to another method, or endin
 the play session, restores both CVars to their engine defaults. The active custom
 denoising method is displayed in the viewport.
 
-### Neural denoisers (methods 5, 6 and 7)
+### Neural denoisers (methods 5-10)
 
 All three run a Ray Repair ONNX model through NNE (`NNERuntimeORTDml`) on the
 pre-tonemap linear-HDR scene colour, at full view-rect resolution. The model takes
@@ -477,7 +579,7 @@ method is selected, then handed to the render thread.
 
 The path tracer does not run the base pass, so on path traced frames the G-Buffer
 holds no base colour, normals or velocity (base colour reads 0 everywhere). While
-method 5, 6 or 7 is active, the view extension therefore renders the main view's
+a method from 5 to 10 is active, the view extension therefore renders the main view's
 depth and base pass once more each frame. This is the same `SLGuides` custom render
 pass SVGF uses (`FSLGuideCapture` in `Benchmark/SLGuideProbe.cpp`). Base colour
 (channels 3-5), normals (6-8) and object velocity for `motion_px` come from it.
@@ -492,6 +594,11 @@ pass SVGF uses (`FSLGuideCapture` in `Benchmark/SLGuideProbe.cpp`). Base colour
 Rasterised frames (the software fallback) read the G-Buffer directly. Depth comes
 from scene depth in every case. The on-screen status (`SL.Denoiser.RayRepair.Debug 1`)
 and dumps (`albedo_normal_source` in `meta.json`) name the source that was used.
+
+Only the selected method keeps GPU memory: switching away from a Ray Repair method
+releases its NNE model instance (DirectML session and work buffers) and recurrent state,
+and switching back reloads it. The full-resolution models hold over 1 GB, which would
+otherwise stay allocated and slow every other method on an 8 GB card.
 
 When the pass cannot run it shows the noisy frame and says why in red on screen.
 The usual reason is a view size that a fixed-size export does not match. PIE in the
@@ -512,6 +619,9 @@ Diagnostics:
 | `5` Direct | `SL.Denoiser.RayRepair.Model`: `Direct`, `nb_direct_ue_ft_v1_upscale_colourfix_1920x1080` (`runs/ue_ft_direct`), 1920x1080 | World-space normal, z-depth (cm) |
 | `6` KPN | `SL.Denoiser.RayRepairKPN.Model`: `KPN`, `nb_kpn_ue_ft_v1_upscale_colourfix_1920x1080` (`runs/ue_ft_kpn`, kernel-prediction head), 1920x1080 | World-space normal, z-depth (cm) |
 | `7` Motion | `SL.Denoiser.RayRepairMotion.Model`: `RayRepair_Motion`, the recurrent motion-aware checkpoint exported by `export_onnx_ue.py` | Camera-basis normal `[n·forward, n·right, n·up]`, camera distance (cm) |
+| `8` Direct full res | `SL.Denoiser.RayRepairFullRes.Model`: `Direct_FullRes`, `nb_direct_ue_ft_v1_1920x1080` made size-independent, any size | World-space normal, z-depth (cm) |
+| `9` KPN full res | `SL.Denoiser.RayRepairKPNFullRes.Model`: `KPN_FullRes`, `nb_kpn_ue_ft_v1_1920x1080` made size-independent, any size | World-space normal, z-depth (cm) |
+| `10` Motion full res | `SL.Denoiser.RayRepairMotionFullRes.Model`: `RayRepair_Motion_FullRes`, `nbrae_ma_ue_ft_ue_1920x1080` after `replace_gridsample_onnx.py`, 1920x1080 | Camera-basis normal `[n·forward, n·right, n·up]`, camera distance (cm) |
 
 **Direct and KPN models.** Both are the upscale + colour-fix exports
 (`rayrepair_network_scale`: `1/3 area+remod energy=tile`): the U-Net runs at a third of
@@ -560,7 +670,7 @@ frame, a different view, a resize or a model reload (about 55 MB of state for th
 1920x1080 export). The export has a fixed size: in a larger view (a PIE window is
 often 1920x1082) it runs on the centred 1920x1080 region, and a smaller view shows the
 noisy frame, so play at 1920x1080 or a little larger (`r.ScreenPercentage 100`).
-Auto-exposure and pre-exposure are locked as for methods 4-6, so `ue_buffers`
+Auto-exposure and pre-exposure are locked as for the other neural methods, so `ue_buffers`
 channels 0-2 hold radiance × 1.
 
 The exported graph warps its hidden state with ONNX `GridSample`. In UE 5.8
@@ -667,10 +777,11 @@ is defined in C++; camera paths come from recordings or Level Sequences.
 | `Source/SL_Test/Benchmark/SLFlythroughPanel.*` | Path/method selectors, preview/trim controls, progress, and charts. |
 | `Source/SL_Test/Benchmark/SLFlythroughMetrics.*` | PNG decoding, metrics, CSV I/O, and complete-run validation. |
 | `Source/SL_Test/Benchmark/SLComparison*` | Interactive rendering profiles, references, and live comparison. |
+| `Source/SL_Test/Benchmark/SLMethodTiming.*` | `SL.Benchmark.Timing`: per-method frame time in any level. |
 | `Source/SL_Test/Debug/GMTools/` | GM configuration, commands, panel, and comparison widgets. |
 | `Source/SL_Test/SLPathTracerSubsystem.*` | Startup path tracing, sampling controls, and fallback integration. |
-| `Source/SL_Test/SLDenoiser*`, `Shaders/` | Filter implementations and shader passes, including the NNE neural denoisers (methods 4-7). |
-| `Source/SL_Test/SLDirectModelTests.cpp` | DirectML-versus-CPU check of the Direct and KPN networks at several view sizes (methods 5 and 6). |
+| `Source/SL_Test/SLDenoiser*`, `Shaders/` | Filter implementations and shader passes, including the NNE neural denoisers (methods 4-10). |
+| `Source/SL_Test/SLDirectModelTests.cpp` | DirectML-versus-CPU check of the Direct and KPN networks at several view sizes (methods 5, 6, 8 and 9). |
 | `Scripts/make_dynamic_size_onnx.py` | Makes a fixed-size Direct/KPN export (without upscale/colour fix) run at any view size. |
 | `Source/SL_Test/SLRayRepairMotionTests.cpp` | Recurrent model contract, DirectML-versus-CPU frames, and the live in-game check (method 7). |
 | `Scripts/rewrap_rayrepair_onnx.py` | Ray Repair ONNX re-encoding (NoiseBase or format v1 inputs, dynamic size). |

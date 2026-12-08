@@ -42,7 +42,8 @@ bool FSLRenderingMethodsTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("OIDN denoises one sample"), OIDN->Profile.SamplesPerPixel, 1);
         TestFalse(TEXT("OIDN is not the accumulated reference"), OIDN->Profile.bAccumulate);
     }
-    for (const auto& Pair : TArray<TPair<FName, FString>>{{TEXT("Ours"), TEXT("5")}, {TEXT("Ours_Motion"), TEXT("7")}, {TEXT("KPN_Direct"), TEXT("6")}})
+    for (const auto& Pair : TArray<TPair<FName, FString>>{{TEXT("Ours"), TEXT("5")}, {TEXT("Ours_Motion"), TEXT("7")}, {TEXT("KPN_Direct"), TEXT("6")},
+        {TEXT("Ours_FullRes"), TEXT("8")}, {TEXT("KPN_Direct_FullRes"), TEXT("9")}, {TEXT("Ours_Motion_FullRes"), TEXT("10")}})
     {
         const auto* Profile = Config->FindProfile(Pair.Key);
         const auto* Setting = Profile ? Profile->RenderSettings.FindByPredicate([](const FSLGMRenderSetting& S) { return S.Name == TEXT("SL.Denoiser.Method"); }) : nullptr;
