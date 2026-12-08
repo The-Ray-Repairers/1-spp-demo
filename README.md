@@ -23,6 +23,34 @@ see [Neural denoisers](#neural-denoisers-methods-5-6-and-7).
 Hardware ray tracing is required for normal benchmarks. A synthetic noise
 fallback supports pipeline testing without a ray-tracing GPU.
 
+## Basic setup
+
+To see the Ray Repair networks running live:
+
+1. Install **Unreal Engine 5.8**, **Visual Studio 2026** with the
+   *Game development with C++* workload, and NVIDIA's **DLSS plugin for UE 5.8**
+   (step 2 of [Developer setup](#developer-setup)). You need a GPU with hardware
+   ray tracing; we test on an RTX 3060 Ti.
+2. Clone the repository (about 4 GB):
+
+   ```powershell
+   git clone https://github.com/The-Ray-Repairers/1-spp-demo.git
+   ```
+
+3. Open `SL_Test.uproject`. When Unreal asks to rebuild the missing modules, click
+   **Yes**, then wait for the shaders to compile.
+4. Click **Play**. The default level, `LVL_RT_Room`, starts with the noisy 1-spp
+   path tracer.
+5. Press the backtick key (`` ` ``) to open the console, type `gm` and press Enter.
+6. In the panel, pick **Direct**, **KPN** or **Motion** under **Active Method**
+   to switch the live image to that network. Turn on **Live before / after** for
+   a draggable divider between the raw 1-spp image and the network's output.
+
+The "(full res)" entries run the same networks without downscaling and are much
+slower; on an 8 GB GPU, Motion (full res) runs out of memory and takes over a
+second per frame. The rest of this README covers building from the command line,
+benchmarks and the network details.
+
 ## Developer setup
 
 1. Install **Unreal Engine 5.8**, **Visual Studio 2026 (18.0 or newer)** with C++
@@ -410,7 +438,7 @@ within a column rather than across runs.
 | Motion (downscaled) | 54.2 | 109.7 | 325.6 |
 | Direct (full res) | 107.3 | 166.9 | 382.6 |
 | KPN (full res) | 130.5 | 187.9 | 403.4 |
-| Motion (full res) | 1502 | 2184 | ~6500 |
+| Motion (full res) | 1105-1502 | 2184 | ~6500 |
 | OIDN | 1906 | 2096 | 2206 |
 
 Camera poses:
@@ -421,9 +449,15 @@ Camera poses:
 | Imidera | CineCameraActor0 | `-643 12 279 3.8 180 0` |
 | Chinese Temple | CineCameraActor | `40378 -2080 10091 21.6 -157.2 0` |
 
-The temple view looks through translucent cloud cards and is VRAM-heavy. Beside it,
-full-res Motion's 486 MB recurrent state overflows 8 GB: frames take 5-15 s and raise
-D3D12 GPU-timeout warnings, so that value comes from 30 frames.
+Full-res Motion is limited by memory, not compute. On its own in ONNX Runtime DirectML (synthetic
+inputs, no UE) it runs in about 216 ms but holds about 5.7 GB of VRAM: a 486 MB recurrent state
+read and written each frame, plus full-resolution warp and U-Net intermediates. Beside the path
+tracer it no longer fits in 8 GB and pages, so in UE it takes 1.1-1.5 s per frame in RT Room (two
+runs, depending on what else holds VRAM) and more in heavier levels. For comparison, Direct (full
+res) runs in about 44 ms and holds about 2 GB on its own.
+
+The temple view looks through translucent cloud cards and is VRAM-heavy. Beside it, full-res Motion
+frames take 5-15 s and raise D3D12 GPU-timeout warnings, so that value comes from 30 frames.
 
 ## Output layout and capture identity
 
